@@ -95,7 +95,7 @@ def is_network_error(e: BaseException) -> bool:
         return False  # ο server απάντησε
     if isinstance(e, urllib.error.URLError):
         e = e.reason if isinstance(e.reason, BaseException) else e
-    return isinstance(e, (socket.gaierror, TimeoutError, ConnectionError, urllib.error.URLError)) or (
+    return isinstance(e, (socket.gaierror, TimeoutError, ConnectionError)) or (
         isinstance(e, OSError) and getattr(e, "winerror", None) in (11001, 11002, 11004, 10051, 10060, 10065))
 
 

@@ -209,3 +209,4 @@ def test_updater_no_internet_is_friendly_and_retries_soon(tmp_path, monkeypatch)
     assert waits == [45, 15 * 60, 30 * 60, 60 * 60]  # όχι 12 ώρες
     assert not upd.is_network_error(urllib.error.HTTPError("u", 500, "x", {}, None))
     assert not upd.is_network_error(ValueError("x"))
+    assert not upd.is_network_error(urllib.error.URLError("unknown url type: ftp"))
