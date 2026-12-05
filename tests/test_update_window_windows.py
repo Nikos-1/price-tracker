@@ -25,7 +25,14 @@ def _wait_file(path, timeout=60):
     return None
 
 
-def _run(tmp_path, relaunch, installer_code=0, switches=("--data", r"C:\φάκελος με κενά")):
+# Ψεύτικος εγκαταστάτης που δεν μπορεί να αλλάξει τα αρχεία τις πρώτες N φορές (κωδικός 5 του Inno Setup).
+BUSY = ("import sys; from pathlib import Path\n"
+        "runs = Path(sys.argv[1]); n = len(runs.read_text(encoding='utf-8').splitlines()) if runs.exists() else 0\n"
+        "with runs.open('a', encoding='utf-8') as f: f.write(sys.argv[3] + '\\n')\n"
+        "raise SystemExit(5 if n < int(sys.argv[2]) else 0)\n")
+
+
+def _run(tmp_path, relaunch, installer_code=0, switches=("--data", r"C:\φάκελος με κενά"), busy=None):
     work = tmp_path / "φάκελος με κενά"
     work.mkdir()
     record = work / "record.py"
@@ -53,8 +60,13 @@ def _run(tmp_path, relaunch, installer_code=0, switches=("--data", r"C:\φάκε
         args = [str(record), str(installed), "/VERYSILENT", rf"/DIR={work}\Price Tracker"]
         if installer_code:
             args = ["-c", f"raise SystemExit({installer_code})"]
+        extra = {}
+        if busy is not None:
+            (work / "busy.py").write_text(BUSY, encoding="utf-8")
+            args = [str(work / "busy.py"), str(work / "runs.txt"), str(busy), "first"]
+            extra = {"retryArgs": args[:-1] + ["second /FORCECLOSEAPPLICATIONS"]}
         win.send({"phase": "install", "version": "9.9.9", "percent": 100, "relaunch": relaunch,
-                  "installer": sys.executable, "args": args})
+                  "installer": sys.executable, "args": args, **extra})
         time.sleep(1.5)
         assert not installed.exists(), "ο εγκαταστάτης ξεκίνησε πριν κλείσει η εφαρμογή"
         assert uw.opened_during_install(work / "updates") is True  # το σημάδι του πραγματικού παραθύρου
@@ -87,11 +99,7 @@ def test_install_now_opens_the_app_again_with_its_switches(tmp_path):
     assert not (work / "updates" / "installing.json").exists()
 
 
-def test_failed_installer_keeps_the_window_with_a_message(tmp_path):
-    work, _, reopened, closed, _ = _run(tmp_path, relaunch=True, installer_code=3)
-    assert _wait_file(reopened) is not None, _log(work)  # μετά το «Εγκατάσταση τώρα» η εφαρμογή ανοίγει ξανά
-    assert "install failed 3" in _log(work)
-    assert not closed.wait(3), "το μήνυμα αποτυχίας πρέπει να μένει"
+def _close_windows(tmp_path):
     subprocess.run(["taskkill", "/F", "/FI", "WINDOWTITLE eq Γίνεται ενημέρωση"], capture_output=True)
     for line in subprocess.run(
             ["powershell.exe", "-NoProfile", "-Command",
@@ -100,3 +108,31 @@ def test_failed_installer_keeps_the_window_with_a_message(tmp_path):
              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }"],
             capture_output=True, text=True).stdout.split():
         print("κλείσιμο παραθύρου", line)
+
+
+def test_files_in_use_are_tried_once_more_and_then_the_app_opens(tmp_path):
+    work, _, reopened, closed, result = _run(tmp_path, relaunch=True, busy=1)
+    assert _wait_file(reopened) is not None, _log(work)
+    assert closed.wait(30) and result["closed"] == "exit", _log(work)
+    assert (work / "runs.txt").read_text(encoding="utf-8").splitlines() == ["first", "second /FORCECLOSEAPPLICATIONS"]
+    assert "trying again" in _log(work) and "installed" in _log(work)
+    assert not (work / "updates" / "installing.json").exists()
+
+
+def test_files_still_in_use_are_not_tried_a_third_time(tmp_path):
+    work, _, reopened, closed, _ = _run(tmp_path, relaunch=True, busy=5)
+    try:
+        assert _wait_file(reopened) is not None, _log(work)
+        time.sleep(8)
+        assert len((work / "runs.txt").read_text(encoding="utf-8").splitlines()) == 2, _log(work)
+        assert "install failed 5" in _log(work) and not closed.is_set()
+    finally:
+        _close_windows(tmp_path)
+
+
+def test_failed_installer_keeps_the_window_with_a_message(tmp_path):
+    work, _, reopened, closed, _ = _run(tmp_path, relaunch=True, installer_code=3)
+    assert _wait_file(reopened) is not None, _log(work)  # μετά το «Εγκατάσταση τώρα» η εφαρμογή ανοίγει ξανά
+    assert "install failed 3" in _log(work)
+    assert not closed.wait(3), "το μήνυμα αποτυχίας πρέπει να μένει"
+    _close_windows(tmp_path)
