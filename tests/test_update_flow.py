@@ -356,3 +356,12 @@ def test_failed_install_of_last_time_is_reported():
     assert r.flow.state()["install_failed"] is True
     r.flow.available("10.0.0", True)
     assert r.flow.state()["install_failed"] is False
+
+
+def test_the_window_gets_the_second_try_arguments():
+    r = Rig()
+    r.flow.available("9.9.9", True)
+    r.flow.downloaded("9.9.9", {**PLAN, "retry_args": ["/VERYSILENT", "/FORCECLOSEAPPLICATIONS"]})
+    r.flow.install_now()
+    r.win.on_shown(True)
+    assert r.win.sent[-1]["retryArgs"] == ["/VERYSILENT", "/FORCECLOSEAPPLICATIONS"]

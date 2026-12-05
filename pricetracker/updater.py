@@ -286,9 +286,12 @@ class Updater:
             src = self.download_setup(rel, progress)
             # /CURRENTUSER για εγκατάσταση στον χρήστη, /ALLUSERS για Program Files (ζητά άδεια διαχειριστή)
             scope = "/CURRENTUSER" if install_dir_writable() else "/ALLUSERS"
-            return {"mode": "setup", "src": str(src), "installer": str(src),
-                    "args": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", scope, f"/DIR={target}",
-                             f"/LOG={self.dir / 'setup.log'}"]}
+            args = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", scope, f"/DIR={target}",
+                    f"/LOG={self.dir / 'setup.log'}"]
+            # Αν κάτι κρατά τα αρχεία (π.χ. άνοιγμα της εφαρμογής ακριβώς τώρα), ο εγκαταστάτης εγκαταλείπει με
+            # κωδικό 5. Στη δεύτερη προσπάθεια κλείνει ο ίδιος ό,τι τα κρατά.
+            return {"mode": "setup", "src": str(src), "installer": str(src), "args": args,
+                    "retry_args": args + ["/FORCECLOSEAPPLICATIONS"]}
         src = self.download(rel, progress)
         script = self.dir / "copy_update.ps1"
         script.write_text(COPY_SCRIPT, encoding="utf-8-sig")

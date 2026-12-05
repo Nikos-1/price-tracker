@@ -111,6 +111,8 @@ def test_new_version_downloads_in_the_background_without_installing(tmp_path, mo
     assert plan["mode"] == "setup" and plan["installer"].endswith("PriceTracker-Setup-9.9.9.exe")
     assert plan["args"][:4] == ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER"]
     assert f"/DIR={frozen}" in plan["args"]
+    # δεύτερη προσπάθεια, αν κάτι κρατούσε τα αρχεία: ο εγκαταστάτης κλείνει ό,τι τα κρατά
+    assert plan["retry_args"] == plan["args"] + ["/FORCECLOSEAPPLICATIONS"]
     assert not (u.dir / "update_pending.txt").exists()
     u.check_and_download()  # επόμενος έλεγχος: ήδη έτοιμη, καμία νέα λήψη
     assert server.downloads == 1
@@ -163,6 +165,7 @@ def test_portable_copy_is_installed_by_copying_the_files(tmp_path, monkeypatch, 
     monkeypatch.setattr(u, "download", lambda rel, progress=None: folder)
     plan = u.install_plan({"version": "9.9.9", "url": "x", "setup_url": None})
     assert plan["mode"] == "copy" and plan["installer"].lower().endswith("powershell.exe")
+    assert not plan.get("retry_args")  # η αντιγραφή ξαναδοκιμάζει μόνη της (robocopy)
     assert plan["args"][plan["args"].index("-Src") + 1] == str(folder)
     assert plan["args"][plan["args"].index("-Dst") + 1] == str(frozen)
     script = (u.dir / "copy_update.ps1").read_text(encoding="utf-8-sig")
