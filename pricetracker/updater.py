@@ -27,6 +27,9 @@ API_URL = (DEFAULT_API_URL if getattr(sys, "frozen", False)
            else os.environ.get("PRICETRACKER_UPDATE_URL", DEFAULT_API_URL))
 ASSET_NAME = "PriceTracker-windows.zip"
 CHECK_EVERY_HOURS = 12
+# Χωρίς internet (π.χ. ο υπολογιστής μόλις ξύπνησε και το Wi-Fi δεν έχει συνδεθεί): νέα προσπάθεια σύντομα,
+# όχι σε 12 ώρες. 15 λεπτά, μετά 30, 60, ως 2 ώρες.
+NET_RETRY_MIN = (15, 30, 60, 120)
 
 SETUP_ASSET = "PriceTracker-Setup.exe"
 
@@ -83,6 +86,19 @@ def installed_with_setup() -> bool:
     return any(install_dir().glob("unins*.exe"))
 
 
+def is_network_error(e: BaseException) -> bool:
+    """Σφάλμα σύνδεσης (δεν βρέθηκε ο server, δεν υπάρχει δίκτυο, άργησε), όχι λάθος της εφαρμογής."""
+    import socket
+    import urllib.error
+
+    if isinstance(e, urllib.error.HTTPError):
+        return False  # ο server απάντησε
+    if isinstance(e, urllib.error.URLError):
+        e = e.reason if isinstance(e.reason, BaseException) else e
+    return isinstance(e, (socket.gaierror, TimeoutError, ConnectionError)) or (
+        isinstance(e, OSError) and getattr(e, "winerror", None) in (11001, 11002, 11004, 10051, 10060, 10065))
+
+
 class Updater:
     def __init__(self, db, data_dir: Path, worker=None, notify=None, request_quit=None, is_hidden=None):
         self.db = db
@@ -118,21 +134,35 @@ class Updater:
     def _loop(self):
         if self._stop.wait(45):  # άφησε την εφαρμογή να ξεκινήσει πρώτα
             return
+        fails = 0
         while not self._stop.is_set():
-            self._safe(self.check_and_maybe_install)
-            if self._stop.wait(CHECK_EVERY_HOURS * 3600):
+            ok = self._safe(self.check_and_maybe_install)
+            if ok is False:  # δεν υπήρχε σύνδεση: ξανά σε λίγο
+                wait = NET_RETRY_MIN[min(fails, len(NET_RETRY_MIN) - 1)] * 60
+                fails += 1
+            else:
+                wait, fails = CHECK_EVERY_HOURS * 3600, 0
+            if self._stop.wait(wait):
                 return
 
     def _safe(self, fn, *args):
+        """None: έγινε (ή έτρεχε ήδη). False: δεν υπήρχε σύνδεση στο internet. Άλλο σφάλμα: φαίνεται όπως είναι."""
         with self._lock:
             if self._busy:
-                return
+                return None
             self._busy = True
         try:
             fn(*args)
+            return None
         except Exception as e:  # noqa: BLE001
+            if is_network_error(e):
+                log.warning("update check: no connection (%s)", e)
+                self.state.update(state="idle", message="Δεν υπήρχε σύνδεση στο internet για τον έλεγχο νέας "
+                                                         "έκδοσης. Θα ξαναδοκιμάσει σε λίγο.")
+                return False
             log.exception("update failed")
             self.state.update(state="error", message=f"Η ενημέρωση απέτυχε: {e}")
+            return None
         finally:
             self._busy = False
 

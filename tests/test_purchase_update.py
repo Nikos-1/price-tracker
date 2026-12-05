@@ -174,3 +174,39 @@ def test_updater_rejects_bad_hash_and_old_version(tmp_path, monkeypatch):
     assert u.check() is False and not u.status()["available"]
     srv2.shutdown()
     assert upd.parse_version("v0.10.0") > upd.parse_version("0.9.5")
+
+
+def test_updater_no_internet_is_friendly_and_retries_soon(tmp_path, monkeypatch):
+    import socket
+    import urllib.error
+
+    monkeypatch.setattr(upd, "API_URL", "http://nonexistent.invalid/latest")
+    u = upd.Updater(Database(tmp_path / "db.sqlite"), tmp_path)
+
+    def offline(*a, **k):
+        raise urllib.error.URLError(socket.gaierror(11002, "getaddrinfo failed"))
+
+    monkeypatch.setattr(upd.urllib.request, "urlopen", offline)
+    assert u._safe(u.check_and_maybe_install) is False
+    st = u.status()
+    assert st["state"] == "idle" and "σύνδεση" in st["message"] and "απέτυχε" not in st["message"]
+    waits = []
+
+    class Stop:
+        def __init__(self):
+            self.n = 0
+
+        def wait(self, t):
+            waits.append(t)
+            self.n += 1
+            return self.n > 3
+
+        def is_set(self):
+            return False
+
+    u._stop = Stop()
+    u._loop()
+    assert waits == [45, 15 * 60, 30 * 60, 60 * 60]  # όχι 12 ώρες
+    assert not upd.is_network_error(urllib.error.HTTPError("u", 500, "x", {}, None))
+    assert not upd.is_network_error(ValueError("x"))
+    assert not upd.is_network_error(urllib.error.URLError("unknown url type: ftp"))
