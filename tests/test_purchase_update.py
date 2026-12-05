@@ -152,7 +152,7 @@ def test_updater_check_download(tmp_path, monkeypatch):
     target = u.download(u._release)
     assert (target / "PriceTracker.exe").read_bytes() == b"MZ" and (target / "_internal" / "x.dll").exists()
     # Όχι αυτόματη εγκατάσταση όταν δεν τρέχει ως .exe
-    u.check_and_maybe_install()
+    u.check_and_download()
     assert "PriceTracker.exe" in u.status()["message"]
     srv.shutdown()
 
@@ -187,7 +187,7 @@ def test_updater_no_internet_is_friendly_and_retries_soon(tmp_path, monkeypatch)
         raise urllib.error.URLError(socket.gaierror(11002, "getaddrinfo failed"))
 
     monkeypatch.setattr(upd.urllib.request, "urlopen", offline)
-    assert u._safe(u.check_and_maybe_install) is False
+    assert u._safe(u.check_and_download) is False
     st = u.status()
     assert st["state"] == "idle" and "σύνδεση" in st["message"] and "απέτυχε" not in st["message"]
     waits = []

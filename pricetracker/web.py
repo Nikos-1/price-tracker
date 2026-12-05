@@ -1019,7 +1019,21 @@ def create_app(db, worker, data_dir: Path, shell=None, updater=None, exports_dir
     def update_install():
         if updater is None:
             return err("Οι ενημερώσεις δεν είναι διαθέσιμες")
-        updater.install_async()
+        updater.install()
+        return jsonify({"ok": True})
+
+    @app.post("/api/update/later")
+    def update_later():
+        if updater is None or updater.flow is None:
+            return err("Οι ενημερώσεις δεν είναι διαθέσιμες")
+        updater.flow.later()
+        return jsonify({"ok": True})
+
+    @app.post("/api/update/show")
+    def update_show():
+        if updater is None or updater.flow is None:
+            return err("Οι ενημερώσεις δεν είναι διαθέσιμες")
+        updater.flow.show()
         return jsonify({"ok": True})
 
     # ------------------------------------------------------------ export

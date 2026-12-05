@@ -816,7 +816,8 @@ async function renderSettings() {
       <label>Όταν πατάω το Χ</label><select id="s-close"><option value="ask" ${s.close_action === "ask" ? "selected" : ""}>Να ρωτάει</option><option value="tray" ${s.close_action === "tray" ? "selected" : ""}>Να μένει στο system tray</option><option value="exit" ${s.close_action === "exit" ? "selected" : ""}>Να κλείνει</option></select>
       <label class="inline"><input type="checkbox" id="s-auto" ${s.start_with_windows ? "checked" : ""}> Εκκίνηση μαζί με τα Windows (στο system tray)</label>
       <p class="hint">Φάκελος δεδομένων: <code>${esc(state.status.data_dir || "")}</code> <button class="link" id="s-folder">Άνοιγμα</button></p>
-      <label class="inline"><input type="checkbox" id="s-autoupd" ${s.auto_update ? "checked" : ""}> Αυτόματη ενημέρωση της εφαρμογής όταν βγαίνει νέα έκδοση</label>
+      <label class="inline"><input type="checkbox" id="s-autoupd" ${s.auto_update ? "checked" : ""}> Να κατεβάζει μόνη της τις νέες εκδόσεις</label>
+      <p class="hint">Η εγκατάσταση γίνεται όταν πατήσεις «Εγκατάσταση τώρα» ή όταν κλείσεις την εφαρμογή με «Έξοδος». Στην περίοδο Black Friday γίνεται μόνο με το κουμπί.</p>
       <p class="hint">Έκδοση <b>${esc(state.status.version || "")}</b> · <span id="s-upd-msg">${esc(state.status.update?.message || "")}</span>
         <button class="link" id="s-upd-check">Έλεγχος τώρα</button> <button class="link" id="s-upd-install" style="display:${state.status.update?.available ? "" : "none"}">Εγκατάσταση τώρα</button></p>
       <p class="hint">Τιμές σε ξένο νόμισμα ($, £ κ.ά.) δείχνονται και σε € με τις ισοτιμίες της Ευρωπαϊκής Κεντρικής Τράπεζας<span id="s-fx">${state.status.fx_date ? ` (της ${dmy(state.status.fx_date)})` : ""}</span>, που ανανεώνονται σε κάθε έλεγχο. <button class="link" id="s-fx-refresh">Ανανέωση τώρα</button></p>
@@ -1023,7 +1024,7 @@ async function renderSettings() {
           $("#s-fx", m).textContent = ` (της ${dmy(r.date)})`;
           toast(`Ισοτιμίες: 1 € = ${String(r.usd).replace(".", ",")} $ · ${String(r.gbp).replace(".", ",")} £`);
         });
-        $("#s-upd-install", m).onclick = () => run(async () => { await api("POST", "/api/update/install"); toast("Η ενημέρωση ξεκίνησε. Η εφαρμογή θα ξανανοίξει μόνη της.", 8000); });
+        $("#s-upd-install", m).onclick = () => run(async () => { await api("POST", "/api/update/install"); toast("Η εφαρμογή θα ενημερωθεί και θα ξανανοίξει μόνη της.", 8000); });
         const collect = () => {
           const body = {
             check_interval_hours: $("#s-int", m).value, bf_interval_hours: $("#s-bfint", m).value,
@@ -1100,8 +1101,8 @@ async function pollStatus() {
     const hrs = String(s.interval_hours).replace(".", ",");
     parts.push(`κάθε ${hrs} ${s.interval_hours === 1 ? "ώρα" : "ώρες"}${s.bf_mode ? " (Black Friday)" : ""}`);
     const u = s.update || {};
-    if (["downloading", "waiting", "installing"].includes(u.state)) parts.unshift(`<span class="run">⬆ ${esc(u.message)}</span>`);
-    else if (u.available && !u.supported) parts.push(`<span class="run">Νέα έκδοση ${esc(u.latest)}</span>`);
+    if (u.available && !u.supported) parts.push(`<span class="run">Νέα έκδοση ${esc(u.latest)}</span>`);
+    renderUpdate(u);
     $("#status").innerHTML = parts.join(" · ");
     // «Υγεία»: ό,τι δεν δουλεύει φαίνεται αμέσως, όχι μετά τη Black Friday
     const hb = $("#health");
@@ -1128,8 +1129,32 @@ async function pollStatus() {
     statusFails += 1;
     if (statusFails >= 3) $("#status").innerHTML = `<span class="warn">⚠ Δεν απαντά η εφαρμογή: ${esc(e.message)}</span>`;
   }
-  setTimeout(pollStatus, lastRunning ? 2000 : 5000);
+  const updating = state.status.update?.flow?.status === "downloading";
+  setTimeout(pollStatus, lastRunning || updating ? 2000 : 5000);
 }
+
+// ---------------------------------------------------------------- νέα έκδοση (μόνο στο PriceTracker.exe)
+function renderUpdate(u) {
+  const f = (u && u.supported && u.flow) || null;
+  const on = !!f && ["available", "downloading", "ready", "failed"].includes(f.status);
+  $("#upd-banner").classList.toggle("hidden", !on || f.collapsed);
+  $("#upd-chip").classList.toggle("hidden", !on || !f.collapsed);
+  if (!on) return;
+  const v = f.version;
+  const text = f.queued ? `Η νέα έκδοση ${v} θα εγκατασταθεί μόλις τελειώσει ο τρέχων έλεγχος τιμών.`
+    : f.status === "failed" ? `Δεν κατέβηκε η νέα έκδοση ${v}. Θα ξαναδοκιμάσω αργότερα.`
+    : f.status === "downloading" ? `Υπάρχει νέα έκδοση ${v}. Κατεβαίνει στο παρασκήνιο (${f.percent}%).`
+    : f.install_failed ? `Η εγκατάσταση της έκδοσης ${v} δεν ολοκληρώθηκε. Μπορείς να ξαναδοκιμάσεις.`
+    : f.status === "ready" ? `Υπάρχει νέα έκδοση ${v}. Είναι έτοιμη για εγκατάσταση.`
+    : `Υπάρχει νέα έκδοση ${v}.`;
+  if ($("#upd-text").textContent !== text) $("#upd-text").textContent = text;  // να μη διαβάζεται ξανά και ξανά
+  $("#upd-now").classList.toggle("hidden", !!f.queued);
+  $("#upd-chip").textContent = `⬆ Νέα έκδοση ${v}`;
+}
+const updateAction = (path) => run(async () => {
+  await api("POST", path);
+  renderUpdate(await api("GET", "/api/update"));
+});
 
 // Καλείται από το παράθυρο της εφαρμογής όταν πατηθεί το Χ
 window.showCloseDialog = function () {
@@ -1157,6 +1182,9 @@ async function render() {
 }
 async function refresh() { await run(loadCategories); await render(); }
 
+$("#upd-later").onclick = () => updateAction("/api/update/later");
+$("#upd-chip").onclick = () => updateAction("/api/update/show");
+$("#upd-now").onclick = () => updateAction("/api/update/install");
 $("#btn-add").onclick = addProduct;
 $("#btn-check").onclick = () => run(async () => { await api("POST", "/api/check"); toast("Ο έλεγχος όλων ξεκίνησε"); });
 $("#btn-export").onclick = () => exportXlsx(null);

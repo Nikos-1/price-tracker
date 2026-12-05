@@ -193,7 +193,7 @@ def test_buttons_of_the_message(tmp_path, monkeypatch, frozen):
     u = upd.Updater(Database(tmp_path / "db.sqlite"), tmp_path)
     u.flow = Flow()
     c = create_app(u.db, FakeWorker(), tmp_path, updater=u, exports_dir=tmp_path / "exp").test_client()
-    u.flow.plan = {}
+    u.flow.plan = {"mode": "setup"}  # κάτι περιμένει
     assert c.post("/api/update/later").status_code == 200
     assert c.post("/api/update/show").status_code == 200
     assert c.post("/api/update/install").status_code == 200

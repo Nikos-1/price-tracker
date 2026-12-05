@@ -115,6 +115,11 @@ class Worker:
         self._stop.set()
         self.q.put(None)
 
+    def join(self, timeout: float):
+        """Περιμένει τον τρέχοντα έλεγχο να σταματήσει και να κλείσει τον browser του."""
+        if self._thread.is_alive():
+            self._thread.join(timeout)
+
     def enqueue(self, kind: str, **kw):
         key = (kind, tuple(sorted(kw.items())))
         with self._lock:

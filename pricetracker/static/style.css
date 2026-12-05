@@ -138,6 +138,12 @@ tr.group-row td { background: var(--chip); font-weight: 600; font-size: 12px; te
 .health .h-item { flex: 1 1 100%; padding-right: 30px; }
 .health .h-close { position: absolute; right: 24px; margin-top: 2px; }
 .health { position: relative; }
+/* Νέα έκδοση: μήνυμα κάτω από την πάνω μπάρα, ή μικρή ένδειξη μετά το «Αργότερα» */
+.upd { flex-basis: 100%; order: 11; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center;
+  justify-content: space-between; background: var(--chip); border: 1px solid var(--accent); border-radius: 8px;
+  padding: 6px 10px; font-size: 14px; }
+.upd-btns { display: flex; gap: 8px; }
+.upd.hidden, .upd-btns .hidden, #upd-chip.hidden { display: none; }
 /* Στενό παράθυρο: η σελίδα προϊόντος χωρά χωρίς πλάγια κύλιση (που χωρίς scrollbar θα ήταν αόρατη) */
 .only-narrow { display: none; }
 @media (max-width: 1150px) {

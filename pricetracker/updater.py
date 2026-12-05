@@ -1,4 +1,5 @@
-"""Αυτόματη ενημέρωση της εφαρμογής από τα GitHub Releases του repo."""
+"""Ενημερώσεις από τα GitHub Releases του repo: έλεγχος, λήψη στο παρασκήνιο και εγκατάσταση.
+Το πότε εγκαθίσταται το αποφασίζει η ροή (updateflow.py): ποτέ χωρίς επιλογή του χρήστη."""
 from __future__ import annotations
 
 import hashlib
@@ -10,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 import urllib.request
 import zipfile
 from datetime import datetime
@@ -36,7 +36,7 @@ SETUP_ASSET = "PriceTracker-Setup.exe"
 # Τρέχει αφού κλείσει η εφαρμογή: είτε το πρόγραμμα εγκατάστασης αθόρυβα, είτε αντιγραφή των αρχείων (zip).
 PS_SCRIPT = r"""
 param([int]$ProcId, [string]$Mode, [string]$Src, [string]$Dst, [string]$Exe, [string]$Log, [string]$Scope,
-      [string]$FailFile, [string]$ExeArgs)
+      [string]$FailFile, [switch]$NoRestart, [string]$ExeArgs)
 $ErrorActionPreference = 'Continue'
 "$(Get-Date -Format s) Αναμονή για κλείσιμο της εφαρμογής ($ProcId), τρόπος: $Mode" | Out-File -Append -Encoding utf8 $Log
 try { Wait-Process -Id $ProcId -Timeout 90 -ErrorAction SilentlyContinue } catch {}
@@ -53,8 +53,27 @@ if ($Mode -eq 'setup') {
   # robocopy: 0-7 = επιτυχία (με ή χωρίς αλλαγές), 8 και πάνω = κάποια αρχεία δεν αντιγράφηκαν
   if ($rc -ge 8) { "$rc" | Out-File -Encoding ascii $FailFile }
 }
+if ($NoRestart) { exit }  # η ενημέρωση έγινε επειδή ο χρήστης έκλεισε την εφαρμογή
 if ($ExeArgs) { Start-Process -FilePath $Exe -ArgumentList $ExeArgs } else { Start-Process -FilePath $Exe }
 """
+
+# Φορητή έκδοση: «εγκαταστάτης» του παραθύρου ενημέρωσης είναι αυτή η αντιγραφή.
+COPY_SCRIPT = r"""
+param([string]$Src, [string]$Dst, [string]$Log)
+Start-Sleep -Seconds 2
+robocopy $Src $Dst /E /R:10 /W:2 /NFL /NDL /NJH /NJS /NP | Out-File -Append -Encoding utf8 $Log
+# robocopy: 0-7 = επιτυχία (με ή χωρίς αλλαγές), 8 και πάνω = κάποια αρχεία δεν αντιγράφηκαν
+if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }
+exit 0
+"""
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def parse_version(v: str) -> tuple:
@@ -86,6 +105,10 @@ def installed_with_setup() -> bool:
     return any(install_dir().glob("unins*.exe"))
 
 
+def powershell_exe() -> str:
+    return (os.environ.get("SystemRoot") or r"C:\Windows") + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
+
+
 def is_network_error(e: BaseException) -> bool:
     """Σφάλμα σύνδεσης (δεν βρέθηκε ο server, δεν υπάρχει δίκτυο, άργησε), όχι λάθος της εφαρμογής."""
     import socket
@@ -100,15 +123,13 @@ def is_network_error(e: BaseException) -> bool:
 
 
 class Updater:
-    def __init__(self, db, data_dir: Path, worker=None, notify=None, request_quit=None, is_hidden=None):
+    def __init__(self, db, data_dir: Path, worker=None, notify=None):
         self.db = db
         self.dir = Path(data_dir) / "updates"
         self.worker = worker
         self.notify = notify or (lambda msg: None)
-        self.request_quit = request_quit
-        self.is_hidden = is_hidden or (lambda: False)
-        self._lock = threading.Lock()
-        self._busy = False
+        self.flow = None  # UpdateFlow, από το app.py
+        self._work = threading.Lock()  # ένας έλεγχος ή μία λήψη κάθε φορά
         self.state = {"supported": is_frozen(), "current": __version__, "latest": None, "available": False,
                       "state": "idle", "message": "", "checked_at": None, "notes": ""}
         self._release = None
@@ -116,19 +137,39 @@ class Updater:
 
     # ------------------------------------------------------------------ δημόσια
     def status(self) -> dict:
-        return dict(self.state)
+        s = dict(self.state)
+        s["flow"] = self.flow.state() if self.flow is not None else None
+        return s
 
     def start(self):
         threading.Thread(target=self._loop, name="updater", daemon=True).start()
+        threading.Thread(target=self._ticker, name="updater-tick", daemon=True).start()
 
     def stop(self):
         self._stop.set()
 
     def check_async(self, force=False):
-        threading.Thread(target=self._safe, args=(self.check_and_maybe_install, force), daemon=True).start()
+        threading.Thread(target=self._safe, args=(self.check_and_download, force), daemon=True).start()
 
-    def install_async(self):
-        threading.Thread(target=self._safe, args=(self._install_now,), daemon=True).start()
+    def install(self):
+        """«Εγκατάσταση τώρα» (μήνυμα ή Ρυθμίσεις)."""
+        if self.flow is not None and self.flow.state()["status"] != "none":
+            self.flow.install_now()
+        else:
+            threading.Thread(target=self._safe, args=(self.check_and_download, True, True), daemon=True).start()
+
+    def request_download(self):
+        """Από τη ροή, όταν ο χρήστης ζήτησε εγκατάσταση και η έκδοση δεν έχει κατέβει ακόμα."""
+        def go():
+            self._safe(self._download_current, wait=True)
+
+        threading.Thread(target=go, name="updater-download", daemon=True).start()
+
+    def mark_pending(self, version: str):
+        """Ποια έκδοση πάει να εγκατασταθεί: αν η εφαρμογή ξανανοίξει με την παλιά, η εγκατάσταση δεν ολοκληρώθηκε."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self._fail_file().unlink(missing_ok=True)
+        (self.dir / "update_pending.txt").write_text(version, encoding="utf-8")
 
     # ------------------------------------------------------------------ εσωτερικά
     def _loop(self):
@@ -136,7 +177,7 @@ class Updater:
             return
         fails = 0
         while not self._stop.is_set():
-            ok = self._safe(self.check_and_maybe_install)
+            ok = self._safe(self.check_and_download)
             if ok is False:  # δεν υπήρχε σύνδεση: ξανά σε λίγο
                 wait = NET_RETRY_MIN[min(fails, len(NET_RETRY_MIN) - 1)] * 60
                 fails += 1
@@ -145,12 +186,18 @@ class Updater:
             if self._stop.wait(wait):
                 return
 
-    def _safe(self, fn, *args):
+    def _ticker(self):
+        while not self._stop.wait(2):
+            if self.flow is not None:
+                try:
+                    self.flow.tick()
+                except Exception:  # noqa: BLE001
+                    log.exception("update tick failed")
+
+    def _safe(self, fn, *args, wait=False):
         """None: έγινε (ή έτρεχε ήδη). False: δεν υπήρχε σύνδεση στο internet. Άλλο σφάλμα: φαίνεται όπως είναι."""
-        with self._lock:
-            if self._busy:
-                return None
-            self._busy = True
+        if not self._work.acquire(blocking=wait):
+            return None
         try:
             fn(*args)
             return None
@@ -164,7 +211,7 @@ class Updater:
             self.state.update(state="error", message=f"Η ενημέρωση απέτυχε: {e}")
             return None
         finally:
-            self._busy = False
+            self._work.release()
 
     def fetch_latest(self) -> dict | None:
         req = urllib.request.Request(API_URL, headers={"Accept": "application/vnd.github+json",
@@ -193,35 +240,61 @@ class Updater:
                                                   else "Έχεις την τελευταία έκδοση"))
         return newer
 
-    def check_and_maybe_install(self, force=False):
+    def check_and_download(self, force=False, wanted=False):
+        """Έλεγχος και λήψη στο παρασκήνιο. wanted: ο χρήστης ζήτησε ήδη «Εγκατάσταση τώρα»."""
         if not self.check():
             return
-        if not is_frozen():
+        if not is_frozen() or self.flow is None:
             self.state["message"] += " (η αυτόματη εγκατάσταση γίνεται μόνο στο PriceTracker.exe)"
             return
-        failed = self._failed_version()
-        if failed and failed == self._release["version"]:
-            # Η σιωπηλή εγκατάσταση αυτής της έκδοσης απέτυχε ήδη: όχι ξανά και ξανά κάθε 12 ώρες
-            self.state.update(state="error", message=f"Η αυτόματη εγκατάσταση της έκδοσης {failed} απέτυχε. "
-                                                     "Πάτησε «Εγκατάσταση» για να ξαναδοκιμάσεις.")
-            return
         ver = self._release["version"]
-        settings = self.db.get_settings()
-        from . import analysis
+        self.flow.set_install_failed(ver if self._failed_version() == ver else None)
+        if self.flow.has(ver):
+            self._say_ready(ver)
+            if wanted:
+                self.flow.install_now()
+            return
+        if not wanted and not self.db.get_settings().get("auto_update", True):
+            self.flow.available(ver, False)
+            return
+        self.flow.available(ver, True)
+        if wanted:
+            self.flow.install_now()
+        self._download_current()
 
-        if not settings.get("auto_update", True):
-            self.notify(f"Υπάρχει νέα έκδοση {ver}. Εγκατάσταση από τις Ρυθμίσεις.")
-        elif not install_dir_writable():
-            # Program Files: η εγκατάσταση θέλει άδεια διαχειριστή. Αθόρυβα (π.χ. τη νύχτα) κανείς δεν θα την
-            # έδινε και η εφαρμογή θα έμενε κλειστή. Μόνο ειδοποίηση· εγκατάσταση με κλικ.
-            self.state.update(message=f"Υπάρχει νέα έκδοση {ver}. Πάτησε «Εγκατάσταση» (θα ζητηθεί άδεια διαχειριστή).")
-            self.notify(f"Υπάρχει νέα έκδοση {ver}. Άνοιξε τις Ρυθμίσεις και πάτησε «Εγκατάσταση».")
-        elif analysis.in_bf_window(settings):
-            # Περίοδος Black Friday: καμία αθόρυβη αλλαγή στην εφαρμογή όσο οι έλεγχοι γίνονται κάθε ώρα
-            self.state.update(message=f"Υπάρχει νέα έκδοση {ver}. Στην περίοδο Black Friday εγκαθίσταται μόνο με κλικ.")
-            self.notify(f"Υπάρχει νέα έκδοση {ver}. Εγκατάσταση από τις Ρυθμίσεις όποτε θέλεις.")
-        else:
-            self._install_now()
+    def _say_ready(self, version: str):
+        self.state.update(state="idle", message=f"Η νέα έκδοση {version} είναι έτοιμη για εγκατάσταση")
+
+    def _download_current(self):
+        try:
+            if self._release is None and not self.check():
+                raise RuntimeError("Δεν βρέθηκε νέα έκδοση")
+            rel = self._release
+            if self.flow.has(rel["version"]):
+                return
+            plan = self.install_plan(rel, self.flow.progress)
+        except Exception:
+            self.flow.download_failed()
+            raise
+        self._say_ready(rel["version"])
+        self.flow.downloaded(rel["version"], plan)
+
+    def install_plan(self, rel: dict, progress=None) -> dict:
+        """Κατεβάζει ό,τι χρειάζεται και λέει πώς εγκαθίσταται: τι τρέχει το παράθυρο ενημέρωσης."""
+        target = install_dir()
+        if installed_with_setup() and rel.get("setup_url"):
+            src = self.download_setup(rel, progress)
+            # /CURRENTUSER για εγκατάσταση στον χρήστη, /ALLUSERS για Program Files (ζητά άδεια διαχειριστή)
+            scope = "/CURRENTUSER" if install_dir_writable() else "/ALLUSERS"
+            return {"mode": "setup", "src": str(src), "installer": str(src),
+                    "args": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", scope, f"/DIR={target}",
+                             f"/LOG={self.dir / 'setup.log'}"]}
+        src = self.download(rel, progress)
+        script = self.dir / "copy_update.ps1"
+        script.write_text(COPY_SCRIPT, encoding="utf-8-sig")
+        return {"mode": "copy", "src": str(src), "installer": powershell_exe(),
+                "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(script),
+                         "-Src", str(src), "-Dst", str(target), "-Log", str(self.dir / "update.log")]}
 
     def _fail_file(self) -> Path:
         return self.dir / "update_failed.txt"
@@ -241,32 +314,46 @@ class Updater:
             return want
         return "?" if f.exists() else None
 
-    def _fetch(self, url: str, sha_url: str | None, dest: Path) -> Path:
+    def _fetch(self, url: str, sha_url: str | None, dest: Path, progress=None) -> Path:
         if not sha_url:  # χωρίς έλεγχο ακεραιότητας δεν εγκαθίσταται τίποτα
             raise RuntimeError("Η νέα έκδοση δεν έχει αρχείο ελέγχου (.sha256), δεν εγκαθίσταται")
         self.dir.mkdir(parents=True, exist_ok=True)
-        req = urllib.request.Request(url, headers={"User-Agent": f"PriceTracker/{__version__}"})
-        with urllib.request.urlopen(req, timeout=300) as r, open(dest, "wb") as f:
-            shutil.copyfileobj(r, f)
-        req = urllib.request.Request(sha_url, headers={"User-Agent": f"PriceTracker/{__version__}"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        headers = {"User-Agent": f"PriceTracker/{__version__}"}
+        with urllib.request.urlopen(urllib.request.Request(sha_url, headers=headers), timeout=30) as r:
             expected = r.read().decode().split()[0].strip().lower()
-        actual = hashlib.sha256(dest.read_bytes()).hexdigest()
-        if actual != expected:
-            dest.unlink(missing_ok=True)
+        if dest.exists() and _sha256(dest) == expected:  # κατέβηκε ήδη, π.χ. πριν από επανεκκίνηση
+            if progress:
+                progress(100)
+            return dest
+        part = dest.with_name(dest.name + ".part")
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as r, \
+                open(part, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
+            while chunk := r.read(65536):
+                f.write(chunk)
+                done += len(chunk)
+                if progress and total:
+                    progress(min(99, done * 100 // total))
+        if _sha256(part) != expected:
+            part.unlink(missing_ok=True)
             raise RuntimeError("Το αρχείο της ενημέρωσης δεν πέρασε τον έλεγχο ακεραιότητας")
+        os.replace(part, dest)
+        if progress:
+            progress(100)
         return dest
 
-    def download_setup(self, rel: dict) -> Path:
+    def download_setup(self, rel: dict, progress=None) -> Path:
         self.state.update(state="downloading", message=f"Λήψη έκδοσης {rel['version']}…")
         return self._fetch(rel["setup_url"], rel.get("setup_sha_url"),
-                           self.dir / f"PriceTracker-Setup-{rel['version']}.exe")
+                           self.dir / f"PriceTracker-Setup-{rel['version']}.exe", progress)
 
-    def download(self, rel: dict) -> Path:
+    def download(self, rel: dict, progress=None) -> Path:
         if not rel.get("url"):
             raise RuntimeError("Η νέα έκδοση δεν έχει αρχείο zip")
         self.state.update(state="downloading", message=f"Λήψη έκδοσης {rel['version']}…")
-        zpath = self._fetch(rel["url"], rel.get("sha_url"), self.dir / f"PriceTracker-{rel['version']}.zip")
+        zpath = self._fetch(rel["url"], rel.get("sha_url"), self.dir / f"PriceTracker-{rel['version']}.zip",
+                            progress)
         target = self.dir / f"PriceTracker-{rel['version']}"
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
@@ -280,40 +367,20 @@ class Updater:
             raise RuntimeError("Το πακέτο της ενημέρωσης δεν περιέχει το PriceTracker.exe")
         return target
 
-    def _install_now(self):
-        rel = self._release
-        if rel is None and not self.check():
-            return
-        rel = self._release
-        if not is_frozen():
-            raise RuntimeError("Η αυτόματη εγκατάσταση γίνεται μόνο στο PriceTracker.exe")
-        use_setup = installed_with_setup() and rel.get("setup_url")
-        new_path = self.download_setup(rel) if use_setup else self.download(rel)
-        # Περίμενε να τελειώσει τυχόν έλεγχος τιμών
-        while self.worker is not None and (self.worker.status.get("running") or self.worker.pending()):
-            self.state.update(state="waiting", message="Η ενημέρωση περιμένει να τελειώσει ο τρέχων έλεγχος…")
-            time.sleep(10)
-        self.state.update(state="installing", message=f"Εγκατάσταση έκδοσης {rel['version']}…")
-        self.notify(f"Ενημέρωση σε έκδοση {rel['version']}. Η εφαρμογή θα ξανανοίξει σε λίγα δευτερόλεπτα.")
-        self._fail_file().unlink(missing_ok=True)
-        (self.dir / "update_pending.txt").write_text(rel["version"], encoding="utf-8")
-        self.launch_installer(new_path, "setup" if use_setup else "copy")
-        time.sleep(2)
-        if self.request_quit:
-            self.request_quit()
-
-    def launch_installer(self, src: Path, mode: str = "copy"):
+    def launch_installer(self, src, mode: str = "copy", relaunch: bool = True):
+        """Αθόρυβη εγκατάσταση αφού κλείσει η εφαρμογή. Μόνο όταν δεν ανοίγει το παράθυρο ενημέρωσης."""
         target = install_dir()
+        self.dir.mkdir(parents=True, exist_ok=True)
         script = self.dir / "apply_update.ps1"
         script.write_text(PS_SCRIPT, encoding="utf-8-sig")
-        args = "--tray" if self.is_hidden() else ""
-        cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+        cmd = [powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
                "-File", str(script), "-ProcId", str(os.getpid()), "-Mode", mode, "-Src", str(src),
                "-Dst", str(target), "-Exe", str(target / "PriceTracker.exe"),
                "-Log", str(self.dir / "update.log"),
                "-Scope", "/CURRENTUSER" if install_dir_writable() else "/ALLUSERS",
                "-FailFile", str(self._fail_file())]
-        if args:  # τελευταίο, ώστε ένα κενό όρισμα να μη «φάει» το επόμενο
-            cmd += ["-ExeArgs", args]
-        flags = 0x08000000  # CREATE_NO_WINDOW: κανένα παράθυρο κονσόλας
-        subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+        if not relaunch:
+            cmd.append("-NoRestart")
+        flags = 0x08000000 if sys.platform == "win32" else 0  # CREATE_NO_WINDOW: κανένα παράθυρο κονσόλας
+        subprocess.Popen(cmd, creationflags=flags, close_fds=True,
+                         env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
