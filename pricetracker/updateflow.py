@@ -191,7 +191,8 @@ class UpdateFlow:
         return {"phase": phase, "version": self.version, "percent": self.percent, "relaunch": s.relaunch}
 
     def _install_message(self, s: _Session) -> dict:
-        return {**self._message(s, "install"), "installer": self.plan["installer"], "args": list(self.plan["args"])}
+        return {**self._message(s, "install"), "installer": self.plan["installer"], "args": list(self.plan["args"]),
+                "retryArgs": list(self.plan.get("retry_args") or [])}
 
     def _tell(self, s: _Session, message: dict) -> bool:
         try:

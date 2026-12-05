@@ -95,6 +95,8 @@ $script:shutdown = $false    # τα Windows ζήτησαν να κλείσουμ
 $script:held = $false        # ζητήθηκε τερματισμός όσο έτρεχε ο εγκαταστάτης και τα Windows περιμένουν
 $script:marked = $false      # υπάρχει το δικό μας «installing.json»
 $script:waitingSince = $null
+$script:retried = $false     # ο εγκαταστάτης ξαναδοκιμάζεται μόνο μία φορά
+$script:retryAt = $null      # πότε
 $script:appArgs = @()        # οι διακόπτες με τους οποίους άνοιξε το πρόγραμμα, για να ξανανοίξει με τους ίδιους
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -229,18 +231,31 @@ function Start-Installer($status) {
   }
 }
 
-# Όσο τρέχει ο εγκαταστάτης: κρατάμε το σημάδι φρέσκο και βλέπουμε αν ο χρήστης άνοιξε το πρόγραμμα.
-function Watch-Installer {
+function Watch-Reopen {
   if (-not $script:reopen -and (Test-Path -LiteralPath $reopenFile)) {
     $script:reopen = $true
     Write-Log 'opened by the user during the install'
     $note.Text = 'Η εφαρμογή θα ανοίξει ξανά μόλις τελειώσει η ενημέρωση.'
     $form.Activate()
   }
+}
+
+# Όσο τρέχει ο εγκαταστάτης: κρατάμε το σημάδι φρέσκο και βλέπουμε αν ο χρήστης άνοιξε το πρόγραμμα.
+function Watch-Installer {
+  Watch-Reopen
   if (-not $script:installer.HasExited) { Hold-Marker $script:install; return }
   $result = $script:installer.ExitCode
   $script:installer = $null
   if (Test-Path -LiteralPath $reopenFile) { $script:reopen = $true }   # άνοιγμα την τελευταία στιγμή
+  # Κωδικός 5: κάτι κρατούσε τα αρχεία και ο εγκαταστάτης αναίρεσε ό,τι είχε κάνει. Συνήθως είναι η εφαρμογή που
+  # μόλις άνοιξε ο χρήστης: την αφήνουμε να φύγει και ξαναδοκιμάζουμε μία φορά. Το σημάδι μένει.
+  if ($result -eq 5 -and -not $script:retried -and -not $script:held -and $script:install.retryArgs) {
+    Write-Log 'install failed 5, trying again'
+    $script:retried = $true
+    $script:retryAt = (Get-Date).AddSeconds(5)
+    Unblock-Shutdown
+    return
+  }
   # Το σημάδι φεύγει πριν ανοίξουμε οτιδήποτε: αλλιώς η παλιά έκδοση θα ξαναέκανε στην άκρη.
   Remove-Marker
   Unblock-Shutdown
@@ -259,6 +274,15 @@ function Watch-Installer {
 function Step-Window {
   if ($script:installer) { Watch-Installer; return }
   if ($script:shutdown) { Close-Window 0; return }
+  if ($script:retryAt) {
+    Hold-Marker $script:install
+    Watch-Reopen
+    if ((Get-Date) -lt $script:retryAt) { return }
+    $script:retryAt = $null
+    $script:install.args = $script:install.retryArgs
+    Start-Installer $script:install
+    return
+  }
   # Πρώτα αν ζει η εφαρμογή και μετά η κατάσταση: ό,τι έγραψε πριν κλείσει θα το δούμε.
   $alive = Test-App
   $status = Read-Status
