@@ -2,7 +2,8 @@
 # Build:  pyinstaller PriceTracker.spec --noconfirm
 from PyInstaller.utils.hooks import collect_all
 
-datas = [("pricetracker/static", "pricetracker/static"), ("assets", "assets")]
+datas = [("pricetracker/static", "pricetracker/static"), ("assets", "assets"),
+         ("pricetracker/update_window.ps1", "pricetracker")]
 binaries = []
 hiddenimports = ["pystray._win32", "keyring.backends.Windows", "webview.platforms.winforms",
                  "webview.platforms.edgechromium"]

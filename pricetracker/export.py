@@ -210,7 +210,7 @@ SETTING_LABELS = {
     "notify_new_low": "Ειδοποίηση για νέα χαμηλότερη τιμή",
     "close_action": "Όταν πατάω το Χ",
     "start_with_windows": "Εκκίνηση μαζί με τα Windows",
-    "auto_update": "Αυτόματη ενημέρωση",
+    "auto_update": "Αυτόματη λήψη νέων εκδόσεων",
     "warranty_reminder_days": "Υπενθύμιση πριν λήξει η εγγύηση (μέρες)",
 }
 VALUE_LABELS = {

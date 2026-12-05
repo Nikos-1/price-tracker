@@ -11,9 +11,10 @@ import urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import __version__, dbfile
+from . import __version__, analysis, dbfile, updatewindow
 from .db import Database
 from .web import create_app
+from .updateflow import UpdateFlow
 from .updater import Updater
 from .worker import Worker
 
@@ -173,8 +174,15 @@ class Shell:
         self.quitting = False
         self.on_quit = None
         self.hidden = False
+        self.flow = None  # UpdateFlow
 
     def show(self):
+        """Ο χρήστης ζήτησε το παράθυρο (tray, δεύτερη εκκίνηση)."""
+        if self.flow is not None and self.flow.reopen():
+            return
+        self.present()
+
+    def present(self):
         self.hidden = False
         if self.window:
             self.window.show()
@@ -182,6 +190,12 @@ class Shell:
                 self.window.restore()
             except Exception:  # noqa: BLE001
                 pass
+
+    def conceal(self):
+        """Κρύβεται χωρίς μήνυμα, όσο δουλεύει το παράθυρο της ενημέρωσης."""
+        self.hidden = True
+        if self.window:
+            self.window.hide()
 
     def hide(self):
         if self.window and self.tray is None:
@@ -199,6 +213,12 @@ class Shell:
             self.notify("Η εφαρμογή συνεχίζει στο system tray. Διπλό κλικ στο εικονίδιο για άνοιγμα.")
 
     def quit(self):
+        """Ο χρήστης διάλεξε «Έξοδος». Αν περιμένει ενημέρωση, πρώτα εγκαθίσταται."""
+        if self.flow is not None and self.flow.hold_close():
+            return
+        self.really_quit()
+
+    def really_quit(self):
         self.quitting = True
         if self.on_quit:
             self.on_quit()
@@ -246,6 +266,79 @@ class Shell:
                     pass
         finally:
             winreg.CloseKey(key)
+
+
+def windows_shutting_down() -> bool:
+    """Τα Windows τερματίζουν ή ο χρήστης αποσυνδέεται (GetSystemMetrics(SM_SHUTTINGDOWN))."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        return ctypes.windll.user32.GetSystemMetrics(0x2000) != 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _later(fn):
+    threading.Thread(target=fn, daemon=True).start()
+
+
+class UpdateUI:
+    """Ό,τι ζητά η ροή της ενημέρωσης από την εφαρμογή. Οι αλλαγές στο παράθυρο γίνονται σε άλλο νήμα, ώστε
+    η ροή να μην περιμένει ποτέ το νήμα του παραθύρου."""
+
+    def __init__(self, shell: Shell, db: Database, worker: Worker, updater: Updater):
+        self.shell, self.db, self.worker, self.updater = shell, db, worker, updater
+
+    def hide_app(self):
+        _later(self.shell.conceal)
+
+    def show_app(self):
+        _later(self.shell.present)
+
+    def quit(self):
+        _later(self.shell.really_quit)
+
+    def before_install(self, version: str):
+        self.updater.mark_pending(version)
+
+    def silent_install(self, plan: dict, relaunch: bool):
+        self.updater.launch_installer(plan["src"], plan["mode"], relaunch)
+
+    def request_download(self):
+        self.updater.request_download()
+
+    def announce(self, version: str, ready: bool):
+        if not self.shell.hidden:
+            return  # το μήνυμα φαίνεται μέσα στην εφαρμογή
+        what = "είναι έτοιμη" if ready else "βγήκε"
+        self.shell.notify(f"Η νέα έκδοση {version} {what}. Άνοιξε την εφαρμογή για να την εγκαταστήσεις.")
+
+    def busy(self) -> bool:
+        return bool(self.worker.status.get("running") or self.worker.pending())
+
+    def shutting_down(self) -> bool:
+        return windows_shutting_down()
+
+    def install_on_close(self) -> bool:
+        settings = self.db.get_settings()
+        # Περίοδος Black Friday: εγκατάσταση μόνο με κλικ
+        return bool(settings.get("auto_update", True)) and not analysis.in_bf_window(settings)
+
+
+def update_window_opener(updater: Updater, argv: list[str]):
+    def open_window(message, on_shown, on_closed):
+        options = dict(app_name=APP_NAME, app_path=sys.executable, app_args=updatewindow.reopen_args(argv),
+                       directory=updater.dir, pid=os.getpid(), on_shown=on_shown, on_closed=on_closed)
+        try:
+            script = resource_path("pricetracker/update_window.ps1").read_text(encoding="utf-8-sig")
+        except OSError:
+            log.exception("update window script missing")
+            return updatewindow.open_update_window(message, script="", platform="none", **options)
+        return updatewindow.open_update_window(message, script=script, **options)
+
+    return open_window
 
 
 _INSTANCE_LOCK = None
@@ -381,11 +474,14 @@ def main(argv=None):
     ap.add_argument("--no-check", action="store_true", help="Χωρίς έλεγχο στην εκκίνηση")
     ap.add_argument("--data", help="Φάκελος δεδομένων")
     args = ap.parse_args(argv)
+    argv = sys.argv[1:] if argv is None else list(argv)
 
     global PORT
     data_dir = Path(args.data) if args.data else default_data_dir()
     app_dir = data_dir if args.data else default_app_dir(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
+    if updatewindow.opened_during_install(app_dir / "updates"):
+        return 0  # γίνεται εγκατάσταση: το παράθυρο ενημέρωσης θα ανοίξει την εφαρμογή μόλις τελειώσει
     if not acquire_instance_lock(app_dir):
         already_running(app_dir)  # εμφανίζει το παράθυρο της εκτέλεσης που τρέχει ήδη
         return 0
@@ -417,8 +513,9 @@ def main(argv=None):
     worker.health["db_problems"] = dbfile.problems(db_events)
     worker.backup = lambda force=False: dbfile.backup_if_due(db_path, data_dir, force=force)
     shell.hidden = args.tray
-    updater = Updater(db, app_dir, worker=worker, notify=shell.notify, request_quit=lambda: shell.quit(),
-                      is_hidden=lambda: shell.hidden)
+    updater = Updater(db, app_dir, worker=worker, notify=shell.notify)
+    flow = UpdateFlow(UpdateUI(shell, db, worker, updater), update_window_opener(updater, argv))
+    updater.flow = shell.flow = flow
     app = create_app(db, worker, data_dir, shell=shell, updater=updater, exports_dir=exports_dir,
                      instance=instance_id(app_dir))
     srv = start_server(app)
@@ -439,7 +536,7 @@ def main(argv=None):
                 pass
 
     shell.on_quit = do_quit
-    shell.tray = start_tray(shell, worker, do_quit)
+    shell.tray = start_tray(shell, worker, shell.quit)
     if shell.tray is None and args.tray and not args.browser:
         args.tray = False  # χωρίς εικονίδιο στο tray: το παράθυρο ανοίγει κανονικά, αλλιώς δεν θα φαινόταν πουθενά
         shell.hidden = False
@@ -455,7 +552,7 @@ def main(argv=None):
 
         if not args.tray:
             webbrowser.open(url)
-        shell.show = lambda: webbrowser.open(url)
+        shell.present = lambda: webbrowser.open(url)
         try:
             stop_event.wait()
         except KeyboardInterrupt:
@@ -468,8 +565,15 @@ def main(argv=None):
         def on_closing():
             if shell.quitting:
                 return True
+            if windows_shutting_down():  # τερματισμός: καμία εγκατάσταση και κανένα εμπόδιο
+                flow.system_shutdown()
+                shell.quitting = True
+                stop_event.set()
+                return True
             action = db.get_settings().get("close_action", "ask")
             if action == "exit":
+                if flow.hold_close():
+                    return False
                 shell.quitting = True
                 stop_event.set()
                 return True
@@ -486,6 +590,8 @@ def main(argv=None):
     # ---- τερματισμός
     worker.stop()
     updater.stop()
+    if flow.installing:
+        worker.join(20)  # ο browser ενός ελέγχου κλείνει πριν ο εγκαταστάτης αλλάξει τα αρχεία
     if shell.tray is not None:
         try:
             shell.tray.stop()
