@@ -2,6 +2,9 @@
 ενημερώνονται από τοπικό server. Μόνο για το GitHub Actions: κλείνει όποιο PriceTracker.exe τρέχει.
 
     python tests/e2e_update_windows.py <φάκελος εργασίας> [<δημοσιευμένο PriceTracker-Setup.exe>]
+
+Ο νέος installer εγκαθιστά για όλους τους χρήστες (Program Files\\Business Tools\\PriceTracker) και αφαιρεί μόνος του την
+παλιά εγκατάσταση του χρήστη· η δημοσιευμένη έκδοση είναι ακόμα η παλιά, μόνο για τον χρήστη.
 """
 import hashlib
 import json
@@ -24,7 +27,15 @@ from pricetracker.db import Database  # noqa: E402
 
 FEED_PORT, APP_PORT = 48555, 48411
 NEW = "99.0.0"
-SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER"]
+SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+SILENT_PER_USER = SILENT + ["/CURRENTUSER"]  # η δημοσιευμένη έκδοση εγκαθίσταται μόνο για τον χρήστη
+APP_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3B2C1E-7A4D-4F0B-9C2E-5D8A1B3E7F42}_is1"
+PROGRAM_FILES = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+NEW_DIR = PROGRAM_FILES / "Business Tools" / "PriceTracker"
+LOCAL = Path(os.environ.get("LOCALAPPDATA", ""))
+OLD_DIR = LOCAL / "Programs" / "PriceTracker"
+START_MENU = (Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" /
+              "Programs" / "Business Tools")
 ISCC = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Inno Setup 6" / "ISCC.exe"
 
 
@@ -124,15 +135,16 @@ def kill():
 class Install:
     """Μια εγκατάσταση σε φάκελο με κενά και ελληνικά, με δικό της φάκελο δεδομένων."""
 
-    def __init__(self, work: Path, name: str, setup: Path):
+    def __init__(self, work: Path, name: str, setup: Path, per_user: bool = False):
         self.dir = work / "pt e2e" / name / "Price Tracker"
         self.data = work / "pt e2e" / name / "τα δεδομένα"
         self.data.mkdir(parents=True)
         Database(self.data / "pricetracker.db").create_product("E2E")
-        self.run_setup(setup)
+        self.run_setup(setup, per_user)
 
-    def run_setup(self, setup):
-        subprocess.run([str(setup), *SILENT, f"/DIR={self.dir}"], check=True, timeout=300)
+    def run_setup(self, setup, per_user: bool = False):
+        subprocess.run([str(setup), *(SILENT_PER_USER if per_user else SILENT), f"/DIR={self.dir}"], check=True,
+                       timeout=300)
         assert (self.dir / "PriceTracker.exe").exists()
 
     def start(self):
@@ -233,8 +245,112 @@ def scenario_from_published(app: Install, candidate: Path):
     old = status()["version"]
     say(f"δημοσιευμένη έκδοση: {old}")
     kill()
+    assert reg_exists("HKCU", APP_KEY), "η δημοσιευμένη έκδοση δεν είναι εγκατεστημένη για τον χρήστη"
     app.run_setup(candidate)
+    assert not reg_exists("HKCU", APP_KEY), "έμεινε η εγγραφή της παλιάς εγκατάστασης χρήστη"
+    assert reg_exists("HKLM", APP_KEY), "ο νέος installer δεν εγκατέστησε για όλους τους χρήστες"
     app.check_version_by_starting(CURRENT)
+
+
+def reg_exists(hive: str, key: str, value: str | None = None) -> bool:
+    cmd = ["reg", "query", f"{hive}\\{key}"] + (["/v", value] if value else [])
+    return subprocess.run(cmd, capture_output=True).returncode == 0
+
+
+def reg_value(hive: str, key: str, value: str) -> str:
+    out = subprocess.run(["reg", "query", f"{hive}\\{key}", "/v", value], capture_output=True, text=True,
+                         encoding="utf-8", errors="replace").stdout
+    return out
+
+
+def documents_dir() -> Path:
+    out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "[Environment]::GetFolderPath('MyDocuments')"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+    return Path(out)
+
+
+def clean_real_folders(docs: Path):
+    """Ό,τι αγγίζει το σενάριο των πραγματικών φακέλων: πρόγραμμα, δεδομένα, μενού Έναρξη."""
+    subprocess.run(["taskkill", "/F", "/T", "/IM", "PriceTracker.exe"], capture_output=True)
+    for unins in (NEW_DIR / "unins000.exe", OLD_DIR / "unins000.exe"):
+        if unins.exists():
+            subprocess.run([str(unins), "/VERYSILENT", "/SUPPRESSMSGBOXES"], timeout=120)
+    time.sleep(3)
+    for d in (docs / "PriceTracker", docs / "Business Tools" / "PriceTracker", LOCAL / "PriceTracker",
+              NEW_DIR.parent, OLD_DIR, START_MENU):
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def scenario_legacy_default(published: Path, candidate: Path, work: Path):
+    """Όπως έχει σήμερα ο χρήστης: παλιά εγκατάσταση στο %LOCALAPPDATA%\\Programs, δεδομένα στα Έγγραφα και στο AppData,
+    και ο νέος installer όπως τον τρέχει η παλιά έκδοση (/CURRENTUSER και /DIR με τον δικό της φάκελο)."""
+    docs = documents_dir()
+    clean_real_folders(docs)
+    # 1. η δημοσιευμένη έκδοση στην προεπιλεγμένη θέση της, με αυτόματη εκκίνηση
+    subprocess.run([str(published), *SILENT_PER_USER, "/TASKS=autostart"], check=True, timeout=300)
+    assert (OLD_DIR / "PriceTracker.exe").exists(), "δεν εγκαταστάθηκε η δημοσιευμένη στο " + str(OLD_DIR)
+    assert reg_exists("HKCU", APP_KEY)
+    assert reg_exists("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run", "PriceTracker")
+    # 2. τα δεδομένα του χρήστη
+    shots = docs / "PriceTracker" / "Προϊόντα" / "2026-11-10 E2E"
+    shots.mkdir(parents=True)
+    (shots / "shot.jpg").write_bytes(b"jpg")
+    (docs / "PriceTracker" / "Ρυθμίσεις.json").write_text("{}", encoding="utf-8")
+    (LOCAL / "PriceTracker").mkdir(parents=True, exist_ok=True)
+    Database(LOCAL / "PriceTracker" / "pricetracker.db").create_product("E2E")
+    # 3. ο νέος installer, με τα ορίσματα της παλιάς έκδοσης (updater.py: PS_SCRIPT)
+    log = work / "legacy-setup.log"
+    cmd = (f"$p = Start-Process -FilePath '{candidate}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"
+           f"'/CURRENTUSER','/DIR=\"{OLD_DIR}\"','/LOG=\"{log}\"' -Wait -PassThru; exit $p.ExitCode")
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-Command", cmd], timeout=300)
+    if log.exists():
+        print("----- legacy-setup.log\n" + log.read_text(encoding="utf-8", errors="replace")[-3000:], flush=True)
+    assert r.returncode == 0, f"ο installer τελείωσε με κωδικό {r.returncode}"
+    # 4. νέα θέση, καμία παλιά
+    assert (NEW_DIR / "PriceTracker.exe").exists(), "δεν εγκαταστάθηκε στο " + str(NEW_DIR)
+    assert not (OLD_DIR / "PriceTracker.exe").exists(), "έμεινε η παλιά εγκατάσταση στο " + str(OLD_DIR)
+    assert not reg_exists("HKCU", APP_KEY), "έμεινε η εγγραφή της παλιάς εγκατάστασης στο μητρώο του χρήστη"
+    assert reg_exists("HKLM", APP_KEY), "δεν υπάρχει εγγραφή για όλους τους χρήστες"
+    assert (START_MENU / "Price Tracker.lnk").exists(), "δεν υπάρχει συντόμευση στο μενού Έναρξη\\Business Tools"
+    run_value = reg_value("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run", "PriceTracker")
+    assert str(NEW_DIR) in run_value, "η αυτόματη εκκίνηση δεν δείχνει τη νέα θέση: " + run_value
+    # 5. η εφαρμογή ανοίγει από τη νέα θέση και βρίσκει τα δεδομένα στη νέα θέση
+    env = {**os.environ, "PRICETRACKER_PORT": str(APP_PORT)}
+    subprocess.Popen([str(NEW_DIR / "PriceTracker.exe"), "--tray", "--no-check"], env=env)
+    wait("η εφαρμογή ξεκίνησε από το Program Files", status, 90)
+    assert status()["version"] == CURRENT
+    assert any(p.get("name") == "E2E" for p in api("/api/products")), "χάθηκαν δεδομένα"
+    kill()
+    moved = docs / "Business Tools" / "PriceTracker"
+    assert (moved / "Προϊόντα" / "2026-11-10 E2E" / "shot.jpg").exists(), "δεν μεταφέρθηκαν τα αρχεία στα Έγγραφα"
+    assert not (docs / "PriceTracker").exists(), "έμεινε ο παλιός φάκελος Έγγραφα\\PriceTracker"
+    # 6. απεγκατάσταση: φεύγει το πρόγραμμα, μένουν τα δεδομένα
+    subprocess.run([str(NEW_DIR / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES"], timeout=120)
+    wait("φεύγει το πρόγραμμα", lambda: not (NEW_DIR / "PriceTracker.exe").exists(), 60)
+    assert (moved / "Προϊόντα" / "2026-11-10 E2E" / "shot.jpg").exists(), "η απεγκατάσταση έσβησε τα δεδομένα"
+
+
+def run_scenario(name: str, fn) -> bool:
+    """Τρέχει ένα σενάριο· επιστρέφει True αν πέρασε. Μετά κλείνει ό,τι έμεινε ανοιχτό."""
+    say(f"===== σενάριο {name}")
+    ctx: dict = {}
+    ok = True
+    try:
+        fn(ctx)
+        say(f"ΠΕΡΑΣΕ {name}")
+    except Exception as e:  # noqa: BLE001
+        ok = False
+        say(f"ΑΠΕΤΥΧΕ {name}: {type(e).__name__}: {e}")
+        if ctx.get("app"):
+            ctx["app"].dump()
+    finally:
+        subprocess.run(["taskkill", "/F", "/T", "/IM", "PriceTracker.exe"], capture_output=True)
+        subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                        "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
+                        "Where-Object { $_.CommandLine -like '*update-window.ps1*' } | "
+                        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"], capture_output=True)
+        time.sleep(5)
+    return ok
 
 
 def main():
@@ -250,28 +366,20 @@ def main():
     if published:
         plan.append(("published", published, lambda a: scenario_from_published(a, old)))
     failed = []
+    if published:  # πρώτο, σε καθαρό μηχάνημα: δουλεύει με τους πραγματικούς φακέλους του χρήστη
+        if not run_scenario("legacy-default", lambda ctx: scenario_legacy_default(published, old, work)):
+            failed.append("legacy-default")
+
+    def install_and_run(ctx, name, setup, scenario):
+        ctx["app"] = Install(work, name, setup, per_user=name == "published")
+        scenario(ctx["app"])
+
     for name, setup, scenario in plan:
-        say(f"===== σενάριο {name}")
-        app = None
-        try:
-            app = Install(work, name, setup)
-            scenario(app)
-            say(f"ΠΕΡΑΣΕ {name}")
-        except Exception as e:  # noqa: BLE001
+        if not run_scenario(name, lambda ctx, n=name, st=setup, sc=scenario: install_and_run(ctx, n, st, sc)):
             failed.append(name)
-            say(f"ΑΠΕΤΥΧΕ {name}: {type(e).__name__}: {e}")
-            if app:
-                app.dump()
-        finally:
-            subprocess.run(["taskkill", "/F", "/T", "/IM", "PriceTracker.exe"], capture_output=True)
-            subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                            "Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
-                            "Where-Object { $_.CommandLine -like '*update-window.ps1*' } | "
-                            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"], capture_output=True)
-            time.sleep(5)
     if failed:
         sys.exit("απέτυχαν: " + ", ".join(failed))
-    say(f"πέρασαν όλα τα σενάρια ({len(plan)})")
+    say(f"πέρασαν όλα τα σενάρια ({len(plan) + (1 if published else 0)})")
 
 
 if __name__ == "__main__":

@@ -37,12 +37,16 @@ jobs:
           if (-not $r.black_friday) { throw "status failed" }
           Invoke-RestMethod http://127.0.0.1:48399/api/categories | Out-Null
           Stop-Process -Id $p.Id -Force
-      - name: Smoke test (real folders, database moves from Documents to AppData)
+      - name: Smoke test (real folders, Documents folder moves to Business Tools, database moves to AppData)
         shell: pwsh
         run: |
-          # Όπως σε υπολογιστή που αναβαθμίζει από v0.8.3: η βάση είναι στα Έγγραφα\PriceTracker
-          $docs = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "PriceTracker"
-          New-Item -ItemType Directory -Force $docs | Out-Null
+          # Όπως σε υπολογιστή που αναβαθμίζει από v0.8.3: η βάση είναι στα Έγγραφα\PriceTracker. Ο φάκελος
+          # μεταφέρεται ολόκληρος στα Έγγραφα\Business Tools\PriceTracker και η βάση από εκεί στο AppData.
+          $mydocs = [Environment]::GetFolderPath("MyDocuments")
+          $docs = Join-Path $mydocs "PriceTracker"
+          $moved = Join-Path $mydocs "Business Tools\PriceTracker"
+          New-Item -ItemType Directory -Force "$docs\marker" | Out-Null
+          "keep" | Out-File -Encoding ascii "$docs\marker\keep.txt"
           python -c "import sys; from pricetracker.db import Database; Database(sys.argv[1]).create_product('SmokeTest')" "$docs\pricetracker.db"
           $env:PRICETRACKER_PORT = "48398"
           $p = Start-Process python -ArgumentList "-m","pricetracker","--browser","--tray","--no-check" -PassThru
@@ -56,7 +60,9 @@ jobs:
           if (-not $p2.WaitForExit(20000)) { throw "second instance did not exit" }
           Stop-Process -Id $p.Id -Force
           if (-not (Test-Path "$env:LOCALAPPDATA\PriceTracker\pricetracker.db")) { throw "live db not in AppData" }
-          if (Test-Path "$docs\pricetracker.db") { throw "live db still in Documents" }
+          if (Test-Path "$moved\pricetracker.db") { throw "live db still in Documents" }
+          if (Test-Path $docs) { throw "old Documents\PriceTracker folder still there" }
+          if (-not (Test-Path "$moved\marker\keep.txt")) { throw "files were not moved to Documents\Business Tools\PriceTracker" }
       - name: Build exe
         run: pyinstaller PriceTracker.spec --noconfirm
       - name: Version
@@ -78,13 +84,15 @@ jobs:
           & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer\PriceTracker.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
           (Get-FileHash dist\PriceTracker-Setup.exe -Algorithm SHA256).Hash.ToLower() + "  PriceTracker-Setup.exe" | Out-File -Encoding ascii -NoNewline dist\PriceTracker-Setup.exe.sha256
-      - name: Test installer (silent install + start + uninstall)
+      - name: Test installer (silent install in Program Files\Business Tools + start + uninstall)
         shell: pwsh
         run: |
-          $dir = "$env:RUNNER_TEMP\pt-install"
-          Start-Process dist\PriceTracker-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=$dir" -Wait
-          if (-not (Test-Path "$dir\PriceTracker.exe")) { throw "not installed" }
+          $dir = "$env:ProgramFiles\Business Tools\PriceTracker"
+          Start-Process dist\PriceTracker-Setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          if (-not (Test-Path "$dir\PriceTracker.exe")) { throw "not installed in $dir" }
           if (-not (Test-Path "$dir\unins000.exe")) { throw "no uninstaller" }
+          $lnk = "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Business Tools\Price Tracker.lnk"
+          if (-not (Test-Path $lnk)) { throw "no Start Menu shortcut in Business Tools" }
           $env:PRICETRACKER_PORT = "48398"
           $p = Start-Process "$dir\PriceTracker.exe" -ArgumentList "--tray","--no-check","--data","$env:RUNNER_TEMP\pt2" -PassThru
           $ok = $false

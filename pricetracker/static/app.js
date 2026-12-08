@@ -357,7 +357,7 @@ async function markPurchased(p) {
     <div><label>Εγγύηση</label>${warrantyInput("main", 24)}</div></div>
     <div class="section"><h3>Θέλεις να ανεβάσεις την απόδειξη ή το τιμολόγιο;</h3>
       <input type="file" id="pp-file" accept="${ACCEPT_RECEIPT}">
-      <div class="hint">PDF ή φωτογραφία, προαιρετικό. Αποθηκεύεται στα Έγγραφα\\PriceTracker\\Αποδείξεις, με όνομα την ημερομηνία, το κατάστημα και τα προϊόντα.</div>
+      <div class="hint">PDF ή φωτογραφία, προαιρετικό. Αποθηκεύεται στα Έγγραφα\\Business Tools\\PriceTracker\\Αποδείξεις, με όνομα την ημερομηνία, το κατάστημα και τα προϊόντα.</div>
       <label class="inline" style="margin-top:12px"><input type="checkbox" id="pp-multi"> Η απόδειξη περιέχει κι άλλα προϊόντα</label>
       <div id="pp-others" style="display:none">
         ${others.length ? `<p class="hint">Διάλεξε όσα είναι στην ίδια απόδειξη. Το καθένα κρατάει τη δική του τιμή και εγγύηση.</p>
@@ -434,7 +434,7 @@ async function renderWarranties() {
     : r.warranty_state === "soon" ? `<span class="chip warn">Λήγει σε ${r.warranty_days_left} μέρες</span>`
     : `<span class="chip ok">Σε ισχύ, ${r.warranty_days_left} μέρες</span>`;
   main.innerHTML = `<h2 style="margin-top:0">Εγγυήσεις και αποδείξεις${catName ? ` · ${esc(catName)}` : ""}</h2>
-    <p class="hint">Οι αποδείξεις βρίσκονται και στα Έγγραφα\\PriceTracker\\Αποδείξεις. <button class="link" id="open-receipts">Άνοιγμα φακέλου</button></p>
+    <p class="hint">Οι αποδείξεις βρίσκονται και στα Έγγραφα\\Business Tools\\PriceTracker\\Αποδείξεις. <button class="link" id="open-receipts">Άνοιγμα φακέλου</button></p>
     <div class="section"><table>
     <tr><th>Προϊόν</th><th>Αγορά</th><th>Εγγύηση</th><th>Λήξη</th><th>Απόδειξη</th><th></th></tr>
     ${rows.map((r) => `<tr>
@@ -843,7 +843,7 @@ async function renderSettings() {
       <div class="row-btns" style="margin-top:8px"><input id="nsec-name" placeholder="Νέα γενική κατηγορία, π.χ. Είδη κατοικιδίων" style="max-width:340px"><button id="nsec-add">+ Προσθήκη</button></div>
     </div>
     <div class="section"><h3>Εξαγωγή και εισαγωγή ρυθμίσεων</h3>
-      <p class="hint">Το αρχείο ρυθμίσεων περιέχει όλες τις ρυθμίσεις σου και τη λίστα καταστημάτων. Χρησιμεύει ως αντίγραφο ασφαλείας ή για μεταφορά σε άλλον υπολογιστή, με την «Εισαγωγή». Ο κωδικός email δεν αποθηκεύεται στο αρχείο. Τα αρχεία μπαίνουν στον φάκελο Λήψεις\\PriceTracker. Επίσης, το αρχείο Έγγραφα\\PriceTracker\\Ρυθμίσεις.json ενημερώνεται μόνο του σε κάθε αλλαγή.</p>
+      <p class="hint">Το αρχείο ρυθμίσεων περιέχει όλες τις ρυθμίσεις σου και τη λίστα καταστημάτων. Χρησιμεύει ως αντίγραφο ασφαλείας ή για μεταφορά σε άλλον υπολογιστή, με την «Εισαγωγή». Ο κωδικός email δεν αποθηκεύεται στο αρχείο. Τα αρχεία μπαίνουν στον φάκελο Λήψεις\\PriceTracker. Επίσης, το αρχείο Έγγραφα\\Business Tools\\PriceTracker\\Ρυθμίσεις.json ενημερώνεται μόνο του σε κάθε αλλαγή.</p>
       <div class="row-btns">
         <button id="s-exp-json">⬇ Εξαγωγή αρχείου ρυθμίσεων</button>
         <button id="s-exp-xlsx">⬇ Ρυθμίσεις και καταστήματα σε Excel</button>
