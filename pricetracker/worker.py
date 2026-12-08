@@ -80,7 +80,7 @@ def _outbox_key(m: dict):
 class Worker:
     def __init__(self, db, data_dir: Path, notify_callback=None, app_dir: Path | None = None):
         self.db = db
-        self.data_dir = Path(data_dir)  # Έγγραφα\PriceTracker: screenshots
+        self.data_dir = Path(data_dir)  # Έγγραφα\Business Tools\PriceTracker: screenshots
         self.app_dir = Path(app_dir) if app_dir else self.data_dir  # εσωτερικά: προφίλ browser
         self.q: queue.Queue = queue.Queue()
         self.notify_callback = notify_callback  # π.χ. ειδοποίηση στο system tray

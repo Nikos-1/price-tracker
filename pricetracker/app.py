@@ -11,7 +11,7 @@ import urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from . import __version__, analysis, dbfile, updatewindow
+from . import __version__, analysis, datafolder, dbfile, updatewindow
 from .db import Database
 from .web import create_app
 from .updateflow import UpdateFlow
@@ -42,12 +42,20 @@ def documents_dir() -> Path:
     return Path.home() / "Documents"
 
 
-def default_data_dir() -> Path:
+def default_data_dir_with_events() -> tuple[Path, list[str]]:
+    """Ο φάκελος δεδομένων (Έγγραφα\\Business Tools\\PriceTracker, με μεταφορά από τον παλιό Έγγραφα\\PriceTracker)
+    και μηνύματα για το αρχείο καταγραφής, που δεν έχει ανοίξει ακόμα."""
     env = os.environ.get("PRICETRACKER_DATA")
-    return Path(env) if env else documents_dir() / "PriceTracker"
+    if env:
+        return Path(env), []
+    return datafolder.resolve_data_dir(documents_dir())
 
 
-# Στα Έγγραφα\PriceTracker μένουν μόνο: το ημερήσιο αντίγραφο της βάσης (Αντίγραφο βάσης.db), οι ρυθμίσεις
+def default_data_dir() -> Path:
+    return default_data_dir_with_events()[0]
+
+
+# Στα Έγγραφα\Business Tools\PriceTracker μένουν μόνο: το ημερήσιο αντίγραφο της βάσης (Αντίγραφο βάσης.db), οι ρυθμίσεις
 # (Ρυθμίσεις.json), τα προϊόντα (Προϊόντα\<ημερομηνία> <όνομα> με τα screenshots) και οι εγγυήσεις (Αποδείξεις).
 # Η ζωντανή βάση και τα εσωτερικά αρχεία (logs, προφίλ browser, ενημερώσεις) μένουν στο %LOCALAPPDATA%\PriceTracker
 # (δεν συγχρονίζεται με το OneDrive) και τα Excel/εξαγωγές πάνε στις Λήψεις\PriceTracker.
@@ -477,7 +485,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
 
     global PORT
-    data_dir = Path(args.data) if args.data else default_data_dir()
+    data_dir, data_events = (Path(args.data), []) if args.data else default_data_dir_with_events()
     app_dir = data_dir if args.data else default_app_dir(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     if updatewindow.opened_during_install(app_dir / "updates"):
@@ -493,6 +501,8 @@ def main(argv=None):
     exports_dir = data_dir / "exports" if args.data else default_exports_dir(data_dir)
     moved = move_internal_files(data_dir, app_dir, exports_dir)
     setup_logging(app_dir)
+    for e in data_events:
+        log.warning("Δεδομένα: %s", e)
     for name in INTERNAL_NAMES:
         if (data_dir / name).exists() and data_dir != app_dir:
             log.warning("Έμεινε στα Έγγραφα (θα σβηστεί στην επόμενη εκκίνηση): %s", data_dir / name)
