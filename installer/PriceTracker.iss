@@ -166,9 +166,8 @@ end;
 // σημαίνει ότι ο χρήστης την άνοιξε στο μεταξύ.
 function RelaunchWanted(): Boolean;
 var
-  Updates, Newest: String;
+  Updates, Newest, Stamp, NewestStamp: String;
   FR: TFindRec;
-  WHigh, WLow: Cardinal;
   Text: AnsiString;
 begin
   Result := True;
@@ -176,16 +175,15 @@ begin
   if not FileExists(Updates + 'installing.json') then Exit;
   if FileExists(Updates + 'reopen') then Exit;
   Newest := '';
-  WHigh := 0;
-  WLow := 0;
+  NewestStamp := '';
   if FindFirst(Updates + 'status-*.json', FR) then
   try
     repeat
-      if (FR.LastWriteTimeHigh > WHigh) or ((FR.LastWriteTimeHigh = WHigh) and (FR.LastWriteTimeLow >= WLow)) then
+      Stamp := GetFileDateTimeString(Updates + FR.Name, 'yyyymmddhhnnss', '-', ':');
+      if CompareStr(Stamp, NewestStamp) >= 0 then
       begin
         Newest := FR.Name;
-        WHigh := FR.LastWriteTimeHigh;
-        WLow := FR.LastWriteTimeLow;
+        NewestStamp := Stamp;
       end;
     until not FindNext(FR);
   finally
