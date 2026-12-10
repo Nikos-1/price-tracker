@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 from .productdirs import remove_tree
@@ -17,6 +18,7 @@ LEGACY_NAME = "PriceTracker"
 SAME_TIME_SECONDS = 2  # δύο αρχεία με ίδιο μέγεθος και ώρα τροποποίησης ως προς αυτό το περιθώριο είναι το ίδιο αρχείο
 LABEL_OLD_FOLDER = "από τον παλιό φάκελο"
 LABEL_PREVIOUS = "προηγούμενο"
+TMP_SUFFIX = ".pt-move"
 
 
 def resolve_data_dir(documents: Path) -> tuple[Path, list[str]]:
@@ -62,6 +64,9 @@ def _merge(legacy: Path, target: Path) -> str | None:
                 copied.append(here / name)
     except OSError as e:
         return f"{e.__class__.__name__}: {e}"
+    finally:
+        for stale in target.rglob("*" + TMP_SUFFIX):  # από μεταφορά που κόπηκε (π.χ. διακοπή ρεύματος)
+            stale.unlink(missing_ok=True)
     for src in copied:
         remove_tree(src)
     for dirpath, _dirs, _files in os.walk(legacy, topdown=False):
@@ -78,8 +83,11 @@ def _same(a: Path, b: Path) -> bool:
 
 
 def _copy(src: Path, dst: Path) -> Path:
-    """Αντιγράφει στο «dst.tmp» με την ώρα τροποποίησης του αρχείου και ελέγχει το μέγεθος."""
-    tmp = dst.with_name(dst.name + ".tmp")
+    """Αντιγράφει σε προσωρινό αρχείο δίπλα στο dst, με την ώρα τροποποίησης του αρχείου, και ελέγχει το μέγεθος.
+    Το προσωρινό έχει μοναδικό όνομα: ποτέ δεν πέφτει πάνω σε αρχείο του χρήστη (π.χ. ένα «x.tmp» δίπλα στο «x»)."""
+    fd, name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=TMP_SUFFIX, dir=dst.parent)
+    os.close(fd)
+    tmp = Path(name)
     try:
         shutil.copyfile(src, tmp)
         st = src.stat()

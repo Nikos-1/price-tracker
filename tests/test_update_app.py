@@ -1,5 +1,6 @@
 """Η σύνδεση της ροής ενημέρωσης με την εφαρμογή: έξοδος, δεύτερη εκκίνηση, ρυθμίσεις."""
 import json
+import pytest
 
 from pricetracker import app as ptapp
 from pricetracker.db import Database
@@ -106,3 +107,35 @@ def test_a_launch_during_the_install_steps_aside(tmp_path, monkeypatch):
     assert ptapp.main(["--data", str(tmp_path)]) == 0
     assert (updates / "reopen").exists()
 
+
+
+def test_the_installer_opens_the_app_even_while_the_old_window_holds_its_marker(tmp_path, monkeypatch):
+    """Από παλιά εγκατάσταση χρήστη: ο νέος εγκαταστάτης ανοίγει ο ίδιος την εφαρμογή από τη νέα θέση, ενώ το παράθυρο
+    ενημέρωσης της παλιάς έκδοσης κρατά ακόμα το σημάδι του (και θα προσπαθούσε να ανοίξει τη διαγραμμένη παλιά θέση)."""
+    updates = tmp_path / "updates"
+    updates.mkdir()
+    (updates / "installing.json").write_text(json.dumps({"version": "9.9.9"}), encoding="utf-8")
+
+    class Reached(Exception):
+        pass
+
+    def locked(*a, **k):
+        raise Reached
+
+    monkeypatch.setattr(ptapp, "acquire_instance_lock", locked)
+    with pytest.raises(Reached):
+        ptapp.main(["--data", str(tmp_path), "--after-install"])
+    assert not (updates / "reopen").exists()
+
+
+def test_a_second_launch_moves_no_data_while_the_first_one_runs(tmp_path, monkeypatch):
+    monkeypatch.delenv("PRICETRACKER_DATA", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    moved = []
+    monkeypatch.setattr(ptapp, "default_data_dir_with_events", lambda: moved.append(1) or (tmp_path / "docs", []))
+    monkeypatch.setattr(ptapp, "acquire_instance_lock", lambda app_dir: False)
+    shown = []
+    monkeypatch.setattr(ptapp, "already_running", shown.append)
+    assert ptapp.main([]) == 0
+    assert shown == [tmp_path / "local" / "PriceTracker"]
+    assert moved == [], "η μεταφορά των δεδομένων έγινε πριν από τον έλεγχο «τρέχει ήδη»"

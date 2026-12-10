@@ -77,7 +77,7 @@ def test_when_rename_fails_files_are_copied_checked_and_old_folder_removed(docs,
     assert target == docs / "Business Tools" / "PriceTracker"
     assert tree(target) == before
     assert not legacy.exists()
-    assert not list(target.rglob("*.tmp"))
+    assert not list(target.rglob("*.tmp")) and not list(target.rglob("*.pt-move"))
 
 
 def test_both_folders_exist_identical_files_are_not_duplicated(docs):
@@ -150,7 +150,7 @@ def test_failed_copy_keeps_every_old_file_and_old_folder_is_used(docs, monkeypat
     resolved, events = datafolder.resolve_data_dir(docs)
     assert resolved == legacy
     assert tree(legacy) == before
-    assert not list(target.rglob("*.tmp"))
+    assert not list(target.rglob("*.tmp")) and not list(target.rglob("*.pt-move"))
     assert any("ξαναδοκιμαστεί" in e for e in events)
     # την επόμενη φορά, χωρίς το σφάλμα, ολοκληρώνεται χωρίς διπλά αρχεία
     monkeypatch.setattr(datafolder.shutil, "copyfile", real)
@@ -188,3 +188,21 @@ def test_default_data_dir_migrates_the_real_documents_folder(docs, monkeypatch):
     monkeypatch.delenv("PRICETRACKER_DATA", raising=False)
     path = app_module.default_data_dir()
     assert path == docs / "Business Tools" / "PriceTracker" and tree(path) == before
+
+
+def test_a_user_file_named_like_a_temporary_copy_is_kept(docs):
+    """Στη νέα θέση υπάρχει ήδη «σημειώσεις.txt.tmp» του χρήστη: η αντιγραφή του «σημειώσεις.txt» δεν το πατά."""
+    legacy, target = docs / "PriceTracker", docs / "Business Tools" / "PriceTracker"
+    put(legacy, "σημειώσεις.txt", "παλιό")
+    put(target, "σημειώσεις.txt.tmp", "δικό μου")
+    path, _events = datafolder.resolve_data_dir(docs)
+    assert path == target
+    assert tree(target) == {"σημειώσεις.txt": ("παλιό", OLD_TIME), "σημειώσεις.txt.tmp": ("δικό μου", OLD_TIME)}
+
+
+def test_temporary_copies_of_an_interrupted_move_are_cleaned(docs):
+    legacy, target = docs / "PriceTracker", docs / "Business Tools" / "PriceTracker"
+    put(legacy, "Αποδείξεις/a.pdf", "pdf")
+    put(target, "Αποδείξεις/.a.pdf.k3j2.pt-move", "μισό")
+    datafolder.resolve_data_dir(docs)
+    assert tree(target) == {"Αποδείξεις/a.pdf": ("pdf", OLD_TIME)}

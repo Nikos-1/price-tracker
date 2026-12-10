@@ -365,3 +365,21 @@ def test_the_window_gets_the_second_try_arguments():
     r.flow.install_now()
     r.win.on_shown(True)
     assert r.win.sent[-1]["retryArgs"] == ["/VERYSILENT", "/FORCECLOSEAPPLICATIONS"]
+
+
+def test_a_failed_install_is_not_retried_on_every_exit():
+    """Π.χ. «Όχι» στην ερώτηση των Windows για δικαιώματα διαχειριστή: η επόμενη Έξοδος δεν ξαναρωτά."""
+    r = Rig()
+    r.flow.set_install_failed("9.9.9")
+    r.ready()
+    assert r.flow.state()["install_failed"] is True
+    assert r.flow.hold_close() is False and r.windows == []
+    r.flow.install_now()  # ο χρήστης ξαναδοκιμάζει μόνος του
+    assert r.windows and r.win.first["relaunch"] is True
+
+
+def test_a_newer_version_installs_on_exit_again_after_an_older_one_failed():
+    r = Rig()
+    r.flow.set_install_failed("9.9.8")
+    r.ready("9.9.9")
+    assert r.flow.hold_close() is True and r.win.first["phase"] == "install"

@@ -1,10 +1,10 @@
 """Πραγματική αναβάθμιση στα Windows: δύο εγκαταστάτες (τρέχων κώδικας και μια «99.0.0») χτισμένοι να
 ενημερώνονται από τοπικό server. Μόνο για το GitHub Actions: κλείνει όποιο PriceTracker.exe τρέχει.
 
-    python tests/e2e_update_windows.py <φάκελος εργασίας> [<δημοσιευμένο PriceTracker-Setup.exe>]
+    python tests/e2e_update_windows.py <φάκελος εργασίας> [<δημοσιευμένο PriceTracker-Setup.exe> [<παλιό, μόνο για τον χρήστη>]]
 
 Ο νέος installer εγκαθιστά για όλους τους χρήστες (Program Files\\Business Tools\\PriceTracker) και αφαιρεί μόνος του την
-παλιά εγκατάσταση του χρήστη· η δημοσιευμένη έκδοση είναι ακόμα η παλιά, μόνο για τον χρήστη.
+παλιά εγκατάσταση του χρήστη (ως την 0.9.0, %LOCALAPPDATA%\\Programs\\PriceTracker).
 """
 import hashlib
 import json
@@ -127,6 +127,13 @@ def running() -> bool:
     return b"PriceTracker.exe" in out
 
 
+def running_from(directory: Path) -> bool:
+    out = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                          "Get-Process PriceTracker -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    return str(directory / "PriceTracker.exe").lower() in out.lower()
+
+
 def kill():
     subprocess.run(["taskkill", "/F", "/T", "/IM", "PriceTracker.exe"], capture_output=True)
     wait("η εφαρμογή έκλεισε", lambda: not running() and status() is None, 30)
@@ -245,9 +252,8 @@ def scenario_from_published(app: Install, candidate: Path):
     old = status()["version"]
     say(f"δημοσιευμένη έκδοση: {old}")
     kill()
-    assert reg_exists("HKCU", APP_KEY), "η δημοσιευμένη έκδοση δεν είναι εγκατεστημένη για τον χρήστη"
     app.run_setup(candidate)
-    assert not reg_exists("HKCU", APP_KEY), "έμεινε η εγγραφή της παλιάς εγκατάστασης χρήστη"
+    assert not reg_exists("HKCU", APP_KEY), "έμεινε εγγραφή εγκατάστασης χρήστη"
     assert reg_exists("HKLM", APP_KEY), "ο νέος installer δεν εγκατέστησε για όλους τους χρήστες"
     app.check_version_by_starting(CURRENT)
 
@@ -281,32 +287,40 @@ def clean_real_folders(docs: Path):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def scenario_legacy_default(published: Path, candidate: Path, work: Path):
-    """Όπως έχει σήμερα ο χρήστης: παλιά εγκατάσταση στο %LOCALAPPDATA%\\Programs, δεδομένα στα Έγγραφα και στο AppData,
-    και ο νέος installer όπως τον τρέχει η παλιά έκδοση (/CURRENTUSER και /DIR με τον δικό της φάκελο)."""
+def install_legacy(legacy: Path) -> Path:
+    """Όπως έχει ο χρήστης μιας παλιάς έκδοσης: εγκατάσταση στο %LOCALAPPDATA%\\Programs, με αυτόματη εκκίνηση,
+    δεδομένα στα Έγγραφα και στο AppData. Επιστρέφει τον φάκελο Έγγραφα."""
     docs = documents_dir()
     clean_real_folders(docs)
-    # 1. η δημοσιευμένη έκδοση στην προεπιλεγμένη θέση της, με αυτόματη εκκίνηση
-    subprocess.run([str(published), *SILENT_PER_USER, "/TASKS=autostart"], check=True, timeout=300)
-    assert (OLD_DIR / "PriceTracker.exe").exists(), "δεν εγκαταστάθηκε η δημοσιευμένη στο " + str(OLD_DIR)
+    subprocess.run([str(legacy), *SILENT_PER_USER, "/TASKS=autostart"], check=True, timeout=300)
+    assert (OLD_DIR / "PriceTracker.exe").exists(), "δεν εγκαταστάθηκε η παλιά έκδοση στο " + str(OLD_DIR)
     assert reg_exists("HKCU", APP_KEY)
     assert reg_exists("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run", "PriceTracker")
-    # 2. τα δεδομένα του χρήστη
     shots = docs / "PriceTracker" / "Προϊόντα" / "2026-11-10 E2E"
     shots.mkdir(parents=True)
     (shots / "shot.jpg").write_bytes(b"jpg")
     (docs / "PriceTracker" / "Ρυθμίσεις.json").write_text("{}", encoding="utf-8")
     (LOCAL / "PriceTracker").mkdir(parents=True, exist_ok=True)
     Database(LOCAL / "PriceTracker" / "pricetracker.db").create_product("E2E")
-    # 3. ο νέος installer, με τα ορίσματα της παλιάς έκδοσης (updater.py: PS_SCRIPT)
-    log = work / "legacy-setup.log"
+    return docs
+
+
+def run_setup_like_the_old_version(candidate: Path, work: Path, name: str):
+    """Ο νέος installer με τα ορίσματα της παλιάς έκδοσης (/CURRENTUSER και /DIR με τον δικό της φάκελο)."""
+    log = work / f"{name}-setup.log"
     cmd = (f"$p = Start-Process -FilePath '{candidate}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"
            f"'/CURRENTUSER','/DIR=\"{OLD_DIR}\"','/LOG=\"{log}\"' -Wait -PassThru; exit $p.ExitCode")
     r = subprocess.run(["powershell.exe", "-NoProfile", "-Command", cmd], timeout=300)
     if log.exists():
-        print("----- legacy-setup.log\n" + log.read_text(encoding="utf-8", errors="replace")[-3000:], flush=True)
+        print(f"----- {log.name}\n" + log.read_text(encoding="utf-8", errors="replace")[-3000:], flush=True)
     assert r.returncode == 0, f"ο installer τελείωσε με κωδικό {r.returncode}"
-    # 4. νέα θέση, καμία παλιά
+
+
+def scenario_legacy_default(legacy: Path, candidate: Path, work: Path):
+    """Αναβάθμιση από την παλιά εγκατάσταση χρήστη, όπως την κάνει η παλιά έκδοση (0.8.x: πάντα ξανανοίγει)."""
+    docs = install_legacy(legacy)
+    run_setup_like_the_old_version(candidate, work, "legacy")
+    # νέα θέση, καμία παλιά
     assert (NEW_DIR / "PriceTracker.exe").exists(), "δεν εγκαταστάθηκε στο " + str(NEW_DIR)
     assert not (OLD_DIR / "PriceTracker.exe").exists(), "έμεινε η παλιά εγκατάσταση στο " + str(OLD_DIR)
     assert not reg_exists("HKCU", APP_KEY), "έμεινε η εγγραφή της παλιάς εγκατάστασης στο μητρώο του χρήστη"
@@ -314,7 +328,10 @@ def scenario_legacy_default(published: Path, candidate: Path, work: Path):
     assert (START_MENU / "Price Tracker.lnk").exists(), "δεν υπάρχει συντόμευση στο μενού Έναρξη\\Business Tools"
     run_value = reg_value("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run", "PriceTracker")
     assert str(NEW_DIR) in run_value, "η αυτόματη εκκίνηση δεν δείχνει τη νέα θέση: " + run_value
-    # 5. η εφαρμογή ανοίγει από τη νέα θέση και βρίσκει τα δεδομένα στη νέα θέση
+    # η παλιά έκδοση θα άνοιγε τη διαγραμμένη παλιά θέση: την ανοίγει ο εγκαταστάτης από τη νέα
+    wait("ο εγκαταστάτης άνοιξε την εφαρμογή από τη νέα θέση", lambda: running_from(NEW_DIR), 60)
+    kill()
+    # η εφαρμογή ανοίγει από τη νέα θέση και βρίσκει τα δεδομένα στη νέα θέση
     env = {**os.environ, "PRICETRACKER_PORT": str(APP_PORT)}
     subprocess.Popen([str(NEW_DIR / "PriceTracker.exe"), "--tray", "--no-check"], env=env)
     wait("η εφαρμογή ξεκίνησε από το Program Files", status, 90)
@@ -324,10 +341,24 @@ def scenario_legacy_default(published: Path, candidate: Path, work: Path):
     moved = docs / "Business Tools" / "PriceTracker"
     assert (moved / "Προϊόντα" / "2026-11-10 E2E" / "shot.jpg").exists(), "δεν μεταφέρθηκαν τα αρχεία στα Έγγραφα"
     assert not (docs / "PriceTracker").exists(), "έμεινε ο παλιός φάκελος Έγγραφα\\PriceTracker"
-    # 6. απεγκατάσταση: φεύγει το πρόγραμμα, μένουν τα δεδομένα
+    # απεγκατάσταση: φεύγει το πρόγραμμα, μένουν τα δεδομένα
     subprocess.run([str(NEW_DIR / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES"], timeout=120)
     wait("φεύγει το πρόγραμμα", lambda: not (NEW_DIR / "PriceTracker.exe").exists(), 60)
     assert (moved / "Προϊόντα" / "2026-11-10 E2E" / "shot.jpg").exists(), "η απεγκατάσταση έσβησε τα δεδομένα"
+
+
+def scenario_legacy_exit(legacy: Path, candidate: Path, work: Path):
+    """Η 0.9.0 εγκαθιστά στην Έξοδο: το παράθυρο ενημέρωσής της κρατά το installing.json και η εφαρμογή δεν ξανανοίγει."""
+    install_legacy(legacy)
+    updates = LOCAL / "PriceTracker" / "updates"
+    updates.mkdir(parents=True, exist_ok=True)
+    (updates / "installing.json").write_text(json.dumps({"version": NEW}), encoding="utf-8")
+    (updates / "status-1765000000000-1.json").write_text(json.dumps({"phase": "install", "version": NEW, "relaunch": False}),
+                                            encoding="utf-8")
+    run_setup_like_the_old_version(candidate, work, "legacy-exit")
+    assert (NEW_DIR / "PriceTracker.exe").exists(), "δεν εγκαταστάθηκε στο " + str(NEW_DIR)
+    time.sleep(10)
+    assert not running(), "η εφαρμογή άνοιξε, ενώ ο χρήστης την είχε κλείσει"
 
 
 def run_scenario(name: str, fn) -> bool:
@@ -356,6 +387,7 @@ def run_scenario(name: str, fn) -> bool:
 def main():
     work = Path(sys.argv[1]).resolve()
     published = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
+    legacy = Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
     work.mkdir(parents=True, exist_ok=True)
     say(f"χτίσιμο {CURRENT} και {NEW}")
     old, new = build(work, CURRENT), build(work, NEW)
@@ -366,12 +398,14 @@ def main():
     if published:
         plan.append(("published", published, lambda a: scenario_from_published(a, old)))
     failed = []
-    if published:  # πρώτο, σε καθαρό μηχάνημα: δουλεύει με τους πραγματικούς φακέλους του χρήστη
-        if not run_scenario("legacy-default", lambda ctx: scenario_legacy_default(published, old, work)):
-            failed.append("legacy-default")
+    legacy_plan = [("legacy-exit", scenario_legacy_exit), ("legacy-default", scenario_legacy_default)] if legacy else []
+    # πρώτα, σε καθαρό μηχάνημα: δουλεύουν με τους πραγματικούς φακέλους του χρήστη
+    for name, scenario in legacy_plan:
+        if not run_scenario(name, lambda ctx, sc=scenario: sc(legacy, old, work)):
+            failed.append(name)
 
     def install_and_run(ctx, name, setup, scenario):
-        ctx["app"] = Install(work, name, setup, per_user=name == "published")
+        ctx["app"] = Install(work, name, setup)
         scenario(ctx["app"])
 
     for name, setup, scenario in plan:
@@ -379,7 +413,7 @@ def main():
             failed.append(name)
     if failed:
         sys.exit("απέτυχαν: " + ", ".join(failed))
-    say(f"πέρασαν όλα τα σενάρια ({len(plan) + (1 if published else 0)})")
+    say(f"πέρασαν όλα τα σενάρια ({len(plan) + len(legacy_plan)})")
 
 
 if __name__ == "__main__":
