@@ -306,10 +306,11 @@ def install_legacy(legacy: Path) -> Path:
 
 
 def run_setup_like_the_old_version(candidate: Path, work: Path, name: str):
-    """Ο νέος installer με τα ορίσματα της παλιάς έκδοσης (/CURRENTUSER και /DIR με τον δικό της φάκελο)."""
+    """Ο νέος installer με τα ορίσματα της παλιάς έκδοσης (/CURRENTUSER και /DIR με τον δικό της φάκελο).
+    Χωρίς -Wait: αυτό θα περίμενε και την εφαρμογή που ανοίγει ο installer, ώσπου να κλείσει."""
     log = work / f"{name}-setup.log"
     cmd = (f"$p = Start-Process -FilePath '{candidate}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"
-           f"'/CURRENTUSER','/DIR=\"{OLD_DIR}\"','/LOG=\"{log}\"' -Wait -PassThru; exit $p.ExitCode")
+           f"'/CURRENTUSER','/DIR=\"{OLD_DIR}\"','/LOG=\"{log}\"' -PassThru; $null = $p.Handle; $p.WaitForExit(); exit $p.ExitCode")
     r = subprocess.run(["powershell.exe", "-NoProfile", "-Command", cmd], timeout=300)
     if log.exists():
         print(f"----- {log.name}\n" + log.read_text(encoding="utf-8", errors="replace")[-3000:], flush=True)
