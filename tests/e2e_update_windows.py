@@ -353,7 +353,7 @@ def scenario_legacy_exit(legacy: Path, candidate: Path, work: Path):
     updates = LOCAL / "PriceTracker" / "updates"
     updates.mkdir(parents=True, exist_ok=True)
     (updates / "installing.json").write_text(json.dumps({"version": NEW}), encoding="utf-8")
-    (updates / "status-1-1.json").write_text(json.dumps({"phase": "install", "version": NEW, "relaunch": False}),
+    (updates / "status-1765000000000-1.json").write_text(json.dumps({"phase": "install", "version": NEW, "relaunch": False}),
                                             encoding="utf-8")
     run_setup_like_the_old_version(candidate, work, "legacy-exit")
     assert (NEW_DIR / "PriceTracker.exe").exists(), "δεν εγκαταστάθηκε στο " + str(NEW_DIR)

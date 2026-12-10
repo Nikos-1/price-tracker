@@ -166,7 +166,7 @@ end;
 // σημαίνει ότι ο χρήστης την άνοιξε στο μεταξύ.
 function RelaunchWanted(): Boolean;
 var
-  Updates, Newest, Stamp, NewestStamp: String;
+  Updates, Newest: String;
   FR: TFindRec;
   Text: AnsiString;
 begin
@@ -175,16 +175,12 @@ begin
   if not FileExists(Updates + 'installing.json') then Exit;
   if FileExists(Updates + 'reopen') then Exit;
   Newest := '';
-  NewestStamp := '';
   if FindFirst(Updates + 'status-*.json', FR) then
   try
     repeat
-      Stamp := GetFileDateTimeString(Updates + FR.Name, 'yyyymmddhhnnss', '-', ':');
-      if CompareStr(Stamp, NewestStamp) >= 0 then
-      begin
+      // status-<ώρα σε ms>-<α/α>.json: η ώρα έχει πάντα 13 ψηφία, οπότε το μεγαλύτερο όνομα είναι το πιο πρόσφατο
+      if CompareStr(FR.Name, Newest) > 0 then
         Newest := FR.Name;
-        NewestStamp := Stamp;
-      end;
     until not FindNext(FR);
   finally
     FindClose(FR);
