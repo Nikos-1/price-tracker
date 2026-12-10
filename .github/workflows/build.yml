@@ -141,10 +141,13 @@ jobs:
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress | Out-Null }
           gh release download -R "${{ github.repository }}" --pattern PriceTracker-Setup.exe -D "$env:RUNNER_TEMP\published"
           if ($LASTEXITCODE -ne 0) { throw "no published installer" }
+          # Η τελευταία έκδοση που εγκαθιστούσε μόνο για τον χρήστη (%LOCALAPPDATA%\Programs): αναβάθμιση από εκεί
+          gh release download v0.9.0 -R "${{ github.repository }}" --pattern PriceTracker-Setup.exe -D "$env:RUNNER_TEMP\legacy"
+          if ($LASTEXITCODE -ne 0) { throw "no legacy installer" }
       - name: Update scenarios
         shell: pwsh
         run: |
-          python tests\e2e_update_windows.py "$env:RUNNER_TEMP\upd" "$env:RUNNER_TEMP\published\PriceTracker-Setup.exe"
+          python tests\e2e_update_windows.py "$env:RUNNER_TEMP\upd" "$env:RUNNER_TEMP\published\PriceTracker-Setup.exe" "$env:RUNNER_TEMP\legacy\PriceTracker-Setup.exe"
           if ($LASTEXITCODE -ne 0) { throw "update scenarios failed" }
 
   # Κάθε νέα έκδοση (αλλαγή του __version__) που φτάνει στο main γίνεται Release.

@@ -56,14 +56,16 @@ Name: "{group}\Απεγκατάσταση {#MyAppName}"; Filename: "{uninstallex
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PriceTracker"; ValueData: """{app}\{#MyAppExe}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
-; Όποιος είχε αυτόματη εκκίνηση στην παλιά εγκατάσταση την κρατά, με τη νέα διαδρομή (ο παλιός uninstaller τη σβήνει)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PriceTracker"; ValueData: """{app}\{#MyAppExe}"" --tray"; Flags: uninsdeletevalue; Check: KeepAutostart
-; Σβήνει την αυτόματη εκκίνηση αν την ενεργοποίησε η ίδια η εφαρμογή
+; Η αυτόματη εκκίνηση γράφεται στο μητρώο του χρήστη από τον κώδικα (WriteAutostart), ώστε να πάει στον σωστό χρήστη
+; και όταν τα δικαιώματα διαχειριστή τα δίνει άλλος λογαριασμός.
+; Σβήνει την αυτόματη εκκίνηση στην απεγκατάσταση (και αν την ενεργοποίησε η ίδια η εφαρμογή)
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "PriceTracker"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "Άνοιγμα του {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; Αναβάθμιση από την παλιά εγκατάσταση χρήστη: η παλιά έκδοση θα ξανάνοιγε την εφαρμογή από τον παλιό φάκελο, που
+; μόλις αφαιρέθηκε. Την ανοίγει λοιπόν ο ίδιος ο εγκαταστάτης από τη νέα θέση.
+Filename: "{app}\{#MyAppExe}"; Parameters: "--after-install"; Flags: nowait runasoriginaluser; Check: OpenAfterMove
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#MyAppExe}"; Flags: runhidden; RunOnceId: "KillApp"
@@ -71,66 +73,146 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#MyAppExe}"; Flags: runhidd
 [Code]
 const
   LegacyUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F3B2C1E-7A4D-4F0B-9C2E-5D8A1B3E7F42}_is1';
-  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  RunKey = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
 
 var
   HadAutostart: Boolean;
+  LegacyDir: String;  // ο φάκελος της παλιάς εγκατάστασης χρήστη που έδωσε η παλιά έκδοση με /DIR (αλλιώς κενό)
 
-function InitializeSetup(): Boolean;
-begin
-  HadAutostart := RegValueExists(HKCU, RunKey, 'PriceTracker');
-  Result := True;
-end;
-
-function KeepAutostart(): Boolean;
-begin
-  Result := HadAutostart;
-end;
-
-// Οι παλιές εκδόσεις τρέχουν τον installer με /DIR=<ο φάκελός τους στο %LOCALAPPDATA%\Programs>. Η νέα θέση είναι το
-// Program Files, οπότε ο φάκελος του χρήστη αντικαθίσταται από την προεπιλογή.
-procedure InitializeWizard();
+// reg.exe ως ο χρήστης που ξεκίνησε την εγκατάσταση: το HKCU του Setup είναι του λογαριασμού που έδωσε τα δικαιώματα
+// διαχειριστή, που μπορεί να είναι άλλος (π.χ. ο κωδικός του διαχειριστή σε λογαριασμό χωρίς δικαιώματα).
+function OriginalUserReg(Params: String): Boolean;
 var
-  UserPrograms: String;
+  Code: Integer;
 begin
-  UserPrograms := AddBackslash(ExpandConstant('{localappdata}\Programs'));
-  if CompareText(Copy(WizardForm.DirEdit.Text, 1, Length(UserPrograms)), UserPrograms) = 0 then
+  Result := ExecAsOriginalUser(ExpandConstant('{sys}\reg.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, Code)
+    and (Code = 0);
+end;
+
+procedure WriteAutostart();
+begin
+  if not (HadAutostart or WizardIsTaskSelected('autostart')) then Exit;
+  if OriginalUserReg('add "' + RunKey + '" /v PriceTracker /t REG_SZ /d "\"' + ExpandConstant('{app}\{#MyAppExe}') +
+    '\" --tray" /f') then
+    Log('Αυτόματη εκκίνηση: ' + ExpandConstant('{app}\{#MyAppExe}'))
+  else
+    Log('Δεν γράφτηκε η αυτόματη εκκίνηση');
+end;
+
+// Οι παλιές εκδόσεις τρέχουν τον installer με /DIR=<ο φάκελός τους στο %LOCALAPPDATA%\Programs>. Ο φάκελος είναι του
+// χρήστη που τρέχει την εφαρμογή, όχι απαραίτητα του λογαριασμού που έδωσε τα δικαιώματα διαχειριστή.
+function IsLegacyUserDir(Dir: String): Boolean;
+var
+  D, Own: String;
+begin
+  D := Lowercase(AddBackslash(Dir));
+  Own := Lowercase(AddBackslash(ExpandConstant('{localappdata}\Programs')));
+  Result := (Copy(D, 1, Length(Own)) = Own) or (Pos('\appdata\local\programs\', D) > 0);
+end;
+
+// Η νέα θέση είναι το Program Files, οπότε ο φάκελος του χρήστη αντικαθίσταται από την προεπιλογή.
+procedure InitializeWizard();
+begin
+  if IsLegacyUserDir(WizardForm.DirEdit.Text) then
   begin
-    Log('Ο φάκελος ' + WizardForm.DirEdit.Text + ' είναι της παλιάς εγκατάστασης χρήστη: μπαίνει η προεπιλογή.');
+    LegacyDir := RemoveBackslash(WizardForm.DirEdit.Text);
+    Log('Ο φάκελος ' + LegacyDir + ' είναι της παλιάς εγκατάστασης χρήστη: μπαίνει η προεπιλογή.');
     WizardForm.DirEdit.Text := ExpandConstant('{autopf}\Business Tools\PriceTracker');
   end;
 end;
 
+function LegacyUninstaller(): String;
+begin
+  Result := '';
+  if RegQueryStringValue(HKCU, LegacyUninstallKey, 'UninstallString', Result) then
+    Result := RemoveQuotes(Result)
+  else if LegacyDir <> '' then
+    Result := AddBackslash(LegacyDir) + 'unins000.exe';
+  if (Result <> '') and not FileExists(Result) then
+    Result := '';
+end;
+
 // Η παλιά εγκατάσταση μόνο για τον χρήστη είναι στο μητρώο του χρήστη (HKCU) και το Inno δεν τη βλέπει από
-// εγκατάσταση για όλους τους χρήστες: αφαιρείται εδώ, πριν αντιγραφούν τα αρχεία. Τα δεδομένα δεν αγγίζονται.
+// εγκατάσταση για όλους τους χρήστες: αφαιρείται εδώ, πριν αντιγραφούν τα αρχεία, με τον uninstaller της και ως ο
+// χρήστης στον οποίο ανήκει. Τα δεδομένα δεν αγγίζονται.
 procedure RemoveLegacyUserInstall();
 var
   Cmd: String;
   Code, I: Integer;
 begin
   if not IsAdminInstallMode then Exit;
-  if not RegQueryStringValue(HKCU, LegacyUninstallKey, 'UninstallString', Cmd) then Exit;
-  Cmd := RemoveQuotes(Cmd);
-  if not FileExists(Cmd) then Exit;
+  Cmd := LegacyUninstaller();
+  if Cmd = '' then Exit;
   Log('Αφαίρεση της παλιάς εγκατάστασης χρήστη: ' + Cmd);
-  if not Exec(Cmd, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  if not ExecAsOriginalUser(Cmd, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
     Log('Δεν ξεκίνησε ο uninstaller της παλιάς εγκατάστασης: ' + SysErrorMessage(Code));
     Exit;
   end;
-  // Ο uninstaller συνεχίζει σε προσωρινό αντίγραφο του εαυτού του: η εγγραφή του φεύγει όταν τελειώσει.
+  // Ο uninstaller συνεχίζει σε προσωρινό αντίγραφο του εαυτού του και σβήνει τον εαυτό του στο τέλος.
   for I := 1 to 120 do
   begin
-    if not RegKeyExists(HKCU, LegacyUninstallKey) then Break;
+    if not FileExists(Cmd) then Break;
     Sleep(500);
   end;
-  if RegKeyExists(HKCU, LegacyUninstallKey) then
+  if FileExists(Cmd) then
     Log('Η παλιά εγκατάσταση χρήστη δεν αφαιρέθηκε πλήρως, κωδικός ' + IntToStr(Code))
   else
     Log('Η παλιά εγκατάσταση χρήστη αφαιρέθηκε, κωδικός ' + IntToStr(Code));
 end;
 
+// Ήθελε η παλιά έκδοση να ξανανοίξει η εφαρμογή μετά την ενημέρωση; Η 0.8.x πάντα. Η 0.9.0 κρατά, όσο τρέχει ο
+// εγκαταστάτης, το installing.json και γράφει στο πιο πρόσφατο status-*.json αν ξανανοίγει ("relaunch"). Το «reopen»
+// σημαίνει ότι ο χρήστης την άνοιξε στο μεταξύ.
+function RelaunchWanted(): Boolean;
+var
+  Updates, Newest: String;
+  FR: TFindRec;
+  WHigh, WLow: Cardinal;
+  Text: AnsiString;
+begin
+  Result := True;
+  Updates := ExpandConstant('{localappdata}\PriceTracker\updates\');
+  if not FileExists(Updates + 'installing.json') then Exit;
+  if FileExists(Updates + 'reopen') then Exit;
+  Newest := '';
+  WHigh := 0;
+  WLow := 0;
+  if FindFirst(Updates + 'status-*.json', FR) then
+  try
+    repeat
+      if (FR.LastWriteTimeHigh > WHigh) or ((FR.LastWriteTimeHigh = WHigh) and (FR.LastWriteTimeLow >= WLow)) then
+      begin
+        Newest := FR.Name;
+        WHigh := FR.LastWriteTimeHigh;
+        WLow := FR.LastWriteTimeLow;
+      end;
+    until not FindNext(FR);
+  finally
+    FindClose(FR);
+  end;
+  if (Newest <> '') and LoadStringFromFile(Updates + Newest, Text) then
+    Result := Pos('"relaunch": true', String(Text)) > 0;
+  if Result then
+    Log('Η παλιά έκδοση ήθελε να ξανανοίξει η εφαρμογή (' + Newest + ')')
+  else
+    Log('Η παλιά έκδοση έκλεινε την εφαρμογή για την ενημέρωση (' + Newest + '): δεν ανοίγει');
+end;
+
+function OpenAfterMove(): Boolean;
+begin
+  Result := WizardSilent and (LegacyDir <> '') and not FileExists(AddBackslash(LegacyDir) + '{#MyAppExe}')
+    and RelaunchWanted();
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssInstall then RemoveLegacyUserInstall();
+  if CurStep = ssInstall then
+  begin
+    // Πριν φύγει η παλιά εγκατάσταση: ο uninstaller της σβήνει και την αυτόματη εκκίνηση
+    HadAutostart := OriginalUserReg('query "' + RunKey + '" /v PriceTracker');
+    RemoveLegacyUserInstall();
+  end;
+  if CurStep = ssPostInstall then
+    WriteAutostart();
 end;

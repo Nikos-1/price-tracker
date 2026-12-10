@@ -156,7 +156,9 @@ class Updater:
         if self.flow is not None and self.flow.state()["status"] != "none":
             self.flow.install_now()
         else:
-            threading.Thread(target=self._safe, args=(self.check_and_download, True, True), daemon=True).start()
+            # Περιμένει έναν έλεγχο που τρέχει ήδη στο παρασκήνιο: το κλικ δεν χάνεται
+            threading.Thread(target=self._safe, args=(self.check_and_download, True, True), kwargs={"wait": True},
+                             daemon=True).start()
 
     def request_download(self):
         """Από τη ροή, όταν ο χρήστης ζήτησε εγκατάσταση και η έκδοση δεν έχει κατέβει ακόμα."""

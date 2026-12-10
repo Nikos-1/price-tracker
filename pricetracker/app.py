@@ -90,9 +90,10 @@ def default_exports_dir(data_dir: Path) -> Path:
     return downloads_dir() / "PriceTracker"
 
 
-def default_app_dir(data_dir: Path) -> Path:
-    if os.environ.get("PRICETRACKER_DATA"):
-        return data_dir  # δοκιμές / φορητή χρήση: όλα σε έναν φάκελο
+def default_app_dir(data_dir: Path | None = None) -> Path:
+    env = os.environ.get("PRICETRACKER_DATA")
+    if env:
+        return Path(env)  # δοκιμές / φορητή χρήση: όλα σε έναν φάκελο (ο ίδιος με τον φάκελο δεδομένων)
     base = os.environ.get("LOCALAPPDATA")
     return Path(base) / "PriceTracker" if base else Path.home() / ".local" / "share" / "PriceTracker"
 
@@ -481,18 +482,22 @@ def main(argv=None):
     ap.add_argument("--browser", action="store_true", help="Άνοιγμα στον browser αντί για παράθυρο")
     ap.add_argument("--no-check", action="store_true", help="Χωρίς έλεγχο στην εκκίνηση")
     ap.add_argument("--data", help="Φάκελος δεδομένων")
+    # Από τον εγκαταστάτη, αφού τελειώσει: τα αρχεία είναι ήδη στη θέση τους (δες [Run] στο PriceTracker.iss)
+    ap.add_argument("--after-install", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     argv = sys.argv[1:] if argv is None else list(argv)
 
     global PORT
-    data_dir, data_events = (Path(args.data), []) if args.data else default_data_dir_with_events()
-    app_dir = data_dir if args.data else default_app_dir(data_dir)
-    data_dir.mkdir(parents=True, exist_ok=True)
-    if updatewindow.opened_during_install(app_dir / "updates"):
+    app_dir = Path(args.data) if args.data else default_app_dir()
+    if not args.after_install and updatewindow.opened_during_install(app_dir / "updates"):
         return 0  # γίνεται εγκατάσταση: το παράθυρο ενημέρωσης θα ανοίξει την εφαρμογή μόλις τελειώσει
     if not acquire_instance_lock(app_dir):
         already_running(app_dir)  # εμφανίζει το παράθυρο της εκτέλεσης που τρέχει ήδη
         return 0
+    # Η μεταφορά του φακέλου δεδομένων μόνο αφού κλειδώσει: μια δεύτερη εκκίνηση δεν μετακινεί ποτέ αρχεία
+    # κάτω από την εκτέλεση που τρέχει ήδη.
+    data_dir, data_events = (Path(args.data), []) if args.data else default_data_dir_with_events()
+    data_dir.mkdir(parents=True, exist_ok=True)
     PORT = choose_port(app_dir)
     try:  # η δεύτερη εκκίνηση βρίσκει αμέσως τη θύρα, χωρίς να ψάχνει
         (app_dir / PORT_FILE).write_text(str(PORT), encoding="utf-8")

@@ -203,3 +203,16 @@ def test_buttons_of_the_message(tmp_path, monkeypatch, frozen):
     assert u.flow.calls == [("later",), ("show",), ("install_now",)]
     assert c.get("/api/update").get_json()["flow"] == {"status": "ready"}
     assert c.get("/api/status").get_json()["update"]["flow"] == {"status": "ready"}
+
+
+def test_install_now_waits_for_a_check_that_is_already_running(tmp_path, monkeypatch):
+    """«Εγκατάσταση τώρα» ενώ τρέχει ο έλεγχος των 12 ωρών: το κλικ δεν χάνεται, γίνεται μόλις τελειώσει ο έλεγχος."""
+    u = upd.Updater(None, tmp_path)
+    done = threading.Event()
+    calls = []
+    monkeypatch.setattr(u, "check_and_download", lambda force=False, wanted=False: (calls.append(wanted), done.set()))
+    u._work.acquire()  # ο έλεγχος στο παρασκήνιο
+    u.install()
+    assert not done.wait(0.3)
+    u._work.release()
+    assert done.wait(5) and calls == [True]

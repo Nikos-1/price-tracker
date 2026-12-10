@@ -151,6 +151,10 @@ class UpdateFlow:
                 return True
             if not self._may_start() or self._save_failed or not (self.queued or self.ui.install_on_close()):
                 return False
+            if not self.queued and self.version is not None and self.version == self._install_failed:
+                # Η εγκατάσταση αυτής της έκδοσης απέτυχε (π.χ. «Όχι» στην ερώτηση των Windows για δικαιώματα
+                # διαχειριστή): δεν ξαναρωτάμε σε κάθε Έξοδο. Ο χρήστης ξαναδοκιμάζει με «Εγκατάσταση τώρα».
+                return False
             self._start(False)
             return True
 

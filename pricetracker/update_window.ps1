@@ -84,7 +84,7 @@ function Initialize-Native {
 function Test-ShuttingDown { return ((Initialize-Native) -and [UpdateWindow.Native]::GetSystemMetrics(0x2000) -ne 0) }
 
 $downloadFailed = 'Δεν κατέβηκε η ενημέρωση. Θα ξαναδοκιμάσω την επόμενη φορά.'
-$installFailed = 'Η ενημέρωση δεν ολοκληρώθηκε. Θα ξαναδοκιμάσω την επόμενη φορά.'
+$installFailed = 'Η ενημέρωση δεν ολοκληρώθηκε. Μπορείς να ξαναδοκιμάσεις με «Εγκατάσταση τώρα».'
 $script:screen = ''          # download, install ή error
 $script:code = 0
 $script:closing = $false
