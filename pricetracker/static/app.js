@@ -1096,6 +1096,7 @@ async function pollStatus() {
     state.status = s;
     const parts = [];
     if (s.running) parts.push(`<span class="run">● ${esc(s.task || "Εργασία")} ${s.total ? `${s.progress}/${s.total}` : ""}</span>`);
+    else if (s.waiting_update) parts.push(`<span class="run">● Έλεγχος για νέα έκδοση, μετά ο έλεγχος προϊόντων</span>`);
     parts.push(`Τελευταίος έλεγχος: ${s.last_run ? fmtDate(s.last_run) : "–"}`);
     if (s.next_run) parts.push(`Επόμενος: ${fmtDate(s.next_run)}`);
     const hrs = String(s.interval_hours).replace(".", ",");

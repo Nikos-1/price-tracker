@@ -132,6 +132,23 @@ class UpdateFlow:
                 return
             self._start(True)
 
+    def install_at_startup(self) -> bool:
+        """Στο άνοιγμα της εφαρμογής: μια έκδοση που κατέβηκε εγκαθίσταται αμέσως, πριν από τον έλεγχο προϊόντων.
+        Όχι αν ο χρήστης έκλεισε την αυτόματη ενημέρωση, στην περίοδο Black Friday, ή αν η εγκατάσταση αυτής της
+        έκδοσης απέτυχε την προηγούμενη φορά (αλλιώς θα ξαναδοκίμαζε σε κάθε άνοιγμα). True: ξεκίνησε."""
+        with self._lock:
+            if self.status != "ready" or self.version == self._install_failed:
+                return False
+            if not self._may_start() or self._save_failed or not self.ui.install_on_close():
+                return False
+            self.install_now()
+            return True
+
+    def in_progress(self) -> bool:
+        """Μια εγκατάσταση περιμένει, τρέχει ή η εφαρμογή κλείνει γι' αυτήν."""
+        with self._lock:
+            return self.queued or self._session is not None or self.installing or self._leaving
+
     def tick(self):
         """Καλείται κάθε λίγο: μια εγκατάσταση που περίμενε τον έλεγχο τιμών ξεκινά μόλις τελειώσει."""
         with self._lock:

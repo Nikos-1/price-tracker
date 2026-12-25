@@ -19,6 +19,8 @@ from .shops import DEFAULT_SHOPS, REGION_LABELS, known_search_url, country_label
 
 log = logging.getLogger(__name__)
 
+# Στην εκκίνηση ο έλεγχος προϊόντων περιμένει τον έλεγχο (και την εγκατάσταση) νέας έκδοσης, όχι όμως για πάντα
+STARTUP_WAIT_MAX_S = 15 * 60
 RETRY_AFTER_S = 600
 BLOCK_STATUS = {403, 429, 503}
 NET_ERROR = re.compile(r"net::ERR_|ERR_NAME_NOT_RESOLVED|ERR_INTERNET_DISCONNECTED|getaddrinfo|Timeout \d+ms exceeded"
@@ -85,7 +87,7 @@ class Worker:
         self.q: queue.Queue = queue.Queue()
         self.notify_callback = notify_callback  # π.χ. ειδοποίηση στο system tray
         self.status = {"running": False, "task": "", "progress": 0, "total": 0,
-                       "last_run": None, "next_run": None, "last_error": None, "log": []}
+                       "last_run": None, "next_run": None, "last_error": None, "log": [], "waiting_update": False}
         self.detect: dict[int, dict] = {}  # shop_id → κατάσταση αυτόματης εύρεσης URL αναζήτησης
         # «Υγεία»: ό,τι σφάλμα θα περνούσε απαρατήρητο εμφανίζεται στην εφαρμογή
         self.health = {"scheduler_ts": None, "email_error": None, "email_error_at": None,
@@ -104,12 +106,40 @@ class Worker:
         self._sched = threading.Thread(target=self._scheduler, name="scheduler", daemon=True)
 
     # ------------------------------------------------------------ public
-    def start(self, check_on_start=True):
+    def start(self, check_on_start=True, after=None):
+        """after: κάτι με wait(timeout) (π.χ. threading.Event). Ο έλεγχος της εκκίνησης ξεκινά μόλις τελειώσει
+        (ο έλεγχος για νέα έκδοση και η εγκατάστασή της), το πολύ σε STARTUP_WAIT_MAX_S."""
         self._thread.start()
         if check_on_start:
-            self.enqueue("check_all")
-            self.detect_new_default_shops()
+            if after is None:
+                self._first_check()
+            else:
+                threading.Thread(target=self._first_check_after, args=(after,), name="first-check",
+                                 daemon=True).start()
         self._sched.start()
+
+    def _first_check(self):
+        self.enqueue("check_all")
+        self.detect_new_default_shops()
+
+    def _first_check_after(self, after):
+        self.status["waiting_update"] = True
+        self._log("Ο έλεγχος προϊόντων ξεκινά μετά τον έλεγχο για νέα έκδοση")
+        try:
+            done = after.wait(STARTUP_WAIT_MAX_S)
+        except Exception:  # noqa: BLE001 - ποτέ χωρίς έλεγχο προϊόντων
+            log.exception("waiting for the update check failed")
+            done = False
+        finally:
+            self.status["waiting_update"] = False
+        if self._stop.is_set():
+            return
+        if not done:
+            log.warning("update check still running after %ss: product check starts anyway", STARTUP_WAIT_MAX_S)
+        try:
+            self._first_check()
+        except Exception:  # noqa: BLE001
+            log.exception("first check failed to start")
 
     def stop(self):
         self._stop.set()
