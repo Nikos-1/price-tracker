@@ -144,6 +144,7 @@ class Updater:
     def status(self) -> dict:
         s = dict(self.state)
         s["flow"] = self.flow.state() if self.flow is not None else None
+        s["startup_done"] = self.startup_done.is_set()
         return s
 
     def start(self):
