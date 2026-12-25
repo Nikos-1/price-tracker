@@ -536,7 +536,8 @@ def main(argv=None):
     srv = start_server(app)
     url = f"http://127.0.0.1:{PORT}/"
     log.info("Price Tracker ξεκίνησε, δεδομένα στο %s", data_dir)
-    worker.start(check_on_start=not args.no_check)
+    # Πρώτα ο έλεγχος για νέα έκδοση (και η εγκατάστασή της), μετά ο έλεγχος προϊόντων
+    worker.start(check_on_start=not args.no_check, after=updater.startup_done)
     updater.start()
 
     stop_event = threading.Event()

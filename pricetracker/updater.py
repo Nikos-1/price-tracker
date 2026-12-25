@@ -31,6 +31,9 @@ CHECK_EVERY_HOURS = 12
 # όχι σε 12 ώρες. 15 λεπτά, μετά 30, 60, ως 2 ώρες.
 NET_RETRY_MIN = (15, 30, 60, 120)
 
+# Ο πρώτος έλεγχος γίνεται αμέσως στην εκκίνηση (σε λίγα δευτερόλεπτα), πριν από τον έλεγχο προϊόντων
+STARTUP_DELAY_S = 3
+
 SETUP_ASSET = "PriceTracker-Setup.exe"
 
 # Τρέχει αφού κλείσει η εφαρμογή: είτε το πρόγραμμα εγκατάστασης αθόρυβα, είτε αντιγραφή των αρχείων (zip).
@@ -134,11 +137,14 @@ class Updater:
                       "state": "idle", "message": "", "checked_at": None, "notes": ""}
         self._release = None
         self._stop = threading.Event()
+        # Τελείωσε ο πρώτος έλεγχος για νέα έκδοση (και η εγκατάστασή της, αν έγινε): τότε ξεκινά ο έλεγχος προϊόντων
+        self.startup_done = threading.Event()
 
     # ------------------------------------------------------------------ δημόσια
     def status(self) -> dict:
         s = dict(self.state)
         s["flow"] = self.flow.state() if self.flow is not None else None
+        s["startup_done"] = self.startup_done.is_set()
         return s
 
     def start(self):
@@ -175,11 +181,18 @@ class Updater:
 
     # ------------------------------------------------------------------ εσωτερικά
     def _loop(self):
-        if self._stop.wait(45):  # άφησε την εφαρμογή να ξεκινήσει πρώτα
-            return
+        try:
+            if self._stop.wait(STARTUP_DELAY_S):  # να προλάβει να ανοίξει το παράθυρο της εφαρμογής
+                return
+            ok = self._startup()
+        finally:
+            self.startup_done.set()
         fails = 0
+        first = True
         while not self._stop.is_set():
-            ok = self._safe(self.check_and_download)
+            if not first:
+                ok = self._safe(self.check_and_download)
+            first = False
             if ok is False:  # δεν υπήρχε σύνδεση: ξανά σε λίγο
                 wait = NET_RETRY_MIN[min(fails, len(NET_RETRY_MIN) - 1)] * 60
                 fails += 1
@@ -187,6 +200,26 @@ class Updater:
                 wait, fails = CHECK_EVERY_HOURS * 3600, 0
             if self._stop.wait(wait):
                 return
+
+    def _startup(self):
+        """Ο πρώτος έλεγχος στην εκκίνηση: έλεγχος, λήψη και, αν γίνεται, εγκατάσταση πριν από τον έλεγχο προϊόντων.
+        Επιστρέφει ό,τι και το _safe."""
+        ok = self._safe(self.check_and_download, wait=True)
+        if ok is False or self.flow is None or not is_frozen():
+            return ok
+        try:
+            if not self.flow.install_at_startup():
+                return ok
+            log.info("update: installing at startup, product check waits")
+            # Η εφαρμογή κλείνει για την εγκατάσταση και ανοίγει ξανά με τη νέα έκδοση. Αν ο χρήστης πατήσει
+            # «Ακύρωση» ή η εγκατάσταση δεν ξεκινήσει, η αναμονή τελειώνει και ξεκινά ο έλεγχος προϊόντων.
+            while self.flow.in_progress() and not self.flow.installing and not self._stop.wait(1):
+                pass
+            while self.flow.installing and not self._stop.wait(1):
+                pass  # η εφαρμογή κλείνει: κανένας έλεγχος προϊόντων με την παλιά έκδοση
+        except Exception:  # noqa: BLE001
+            log.exception("update at startup failed")
+        return ok
 
     def _ticker(self):
         while not self._stop.wait(2):

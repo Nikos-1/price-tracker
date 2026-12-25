@@ -26,6 +26,7 @@ from pricetracker import __version__ as CURRENT  # noqa: E402
 from pricetracker.db import Database  # noqa: E402
 
 FEED_PORT, APP_PORT = 48555, 48411
+FEED = None  # ο Feed του main()
 NEW = "99.0.0"
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
 SILENT_PER_USER = SILENT + ["/CURRENTUSER"]  # η δημοσιευμένη έκδοση εγκαθίσταται μόνο για τον χρήστη
@@ -67,6 +68,9 @@ class Feed:
         data = setup.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         self.delay = 0.0  # πόσο διαρκεί η λήψη
+        # Η νέα έκδοση φαίνεται μόνο όταν το θέλει το σενάριο: αλλιώς ο έλεγχος της εκκίνησης θα την εγκαθιστούσε
+        # αμέσως (σενάριο startup) και τα άλλα σενάρια δεν θα έφταναν ποτέ στο «Εγκατάσταση τώρα» ή στην Έξοδο.
+        self.offer = False
         feed = self
         base = f"http://127.0.0.1:{FEED_PORT}"
 
@@ -76,7 +80,7 @@ class Feed:
 
             def do_GET(self):
                 if self.path == "/latest":
-                    body = json.dumps({"tag_name": "v" + NEW, "body": "", "assets": [
+                    body = json.dumps({"tag_name": "v" + (NEW if feed.offer else CURRENT), "body": "", "assets": [
                         {"name": "PriceTracker-Setup.exe", "browser_download_url": base + "/setup"},
                         {"name": "PriceTracker-Setup.exe.sha256", "browser_download_url": base + "/sha"}]}).encode()
                 elif self.path == "/sha":
@@ -186,9 +190,27 @@ def flow_status():
     return ((s or {}).get("update") or {}).get("flow", {}) or {}
 
 
+def startup_check_done():
+    wait("τελείωσε ο έλεγχος της εκκίνησης", lambda: ((status() or {}).get("update") or {}).get("startup_done"), 60)
+
+
 def ready(app):
+    startup_check_done()
+    FEED.offer = True
     api("/api/update/check", method="POST")
     wait("η νέα έκδοση κατέβηκε και περιμένει", lambda: flow_status().get("status") == "ready", 240)
+
+
+def scenario_startup(app: Install, feed: Feed):
+    """Νέα έκδοση ήδη στο άνοιγμα: εγκαθίσταται πρώτα και η εφαρμογή ανοίγει ξανά με αυτήν."""
+    feed.offer = True
+    proc = app.start()
+    proc.wait(timeout=240)
+    wait("η εφαρμογή ξανάνοιξε με τη νέα έκδοση", lambda: (status() or {}).get("version") == NEW, 240)
+    assert app.has_product(), "χάθηκαν δεδομένα"
+    wait("το παράθυρο τελείωσε", lambda: "installed" in app.log(), 30)
+    assert "phase install" in app.log()
+    kill()
 
 
 def scenario_install_now(app: Install):
@@ -219,6 +241,8 @@ def scenario_exit(app: Install):
 def scenario_exit_while_downloading(app: Install, feed: Feed):
     feed.delay = 30
     proc = app.start()
+    startup_check_done()  # χωρίς νέα έκδοση
+    feed.offer = True
     api("/api/update/check", method="POST")
     wait("γίνεται λήψη", lambda: flow_status().get("status") == "downloading", 60)
     api("/api/window/close-choice", {"choice": "exit"}, "POST")
@@ -392,8 +416,9 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     say(f"χτίσιμο {CURRENT} και {NEW}")
     old, new = build(work, CURRENT), build(work, NEW)
-    feed = Feed(new)
-    plan = [("now", old, scenario_install_now), ("exit", old, scenario_exit),
+    global FEED
+    feed = FEED = Feed(new)
+    plan = [("startup", old, lambda a: scenario_startup(a, feed)), ("now", old, scenario_install_now), ("exit", old, scenario_exit),
             ("slow", old, lambda a: scenario_exit_while_downloading(a, feed)),
             ("reopen", old, scenario_open_during_install)]
     if published:
@@ -406,6 +431,7 @@ def main():
             failed.append(name)
 
     def install_and_run(ctx, name, setup, scenario):
+        feed.offer = False
         ctx["app"] = Install(work, name, setup)
         scenario(ctx["app"])
 
