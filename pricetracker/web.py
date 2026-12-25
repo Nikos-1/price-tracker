@@ -262,9 +262,9 @@ def create_app(db, worker, data_dir: Path, shell=None, updater=None, exports_dir
         settings = db.get_settings()
         s["bf_mode"] = analysis.in_bf_window(settings)
         s["interval_hours"] = analysis.current_interval_hours(settings)
-        y = datetime.now().year
-        s["black_friday"] = analysis.black_friday(y).isoformat()
-        s["cyber_monday"] = analysis.cyber_monday(y).isoformat()
+        bf, cm = analysis.upcoming_bf_cm()
+        s["black_friday"] = bf.isoformat()
+        s["cyber_monday"] = cm.isoformat()
         s["pending"] = worker.pending()
         s["data_dir"] = str(data_dir)
         fxs = settings.get("fx") or {}
@@ -436,9 +436,9 @@ def create_app(db, worker, data_dir: Path, shell=None, updater=None, exports_dir
         return jsonify({**product_summary(p), "listings": listings, "candidates": cands,
                         "history": fill_eur(db.history(product_id=pid), "price", "currency", "price_eur"),
                         "events": [{"date": analysis.black_friday(yy).isoformat(), "label": "Black Friday"}
-                                   for yy in (y - 1, y)] +
+                                   for yy in (y - 1, y, y + 1)] +
                                   [{"date": analysis.cyber_monday(yy).isoformat(), "label": "Cyber Monday"}
-                                   for yy in (y - 1, y)]})
+                                   for yy in (y - 1, y, y + 1)]})
 
     @app.put("/api/products/<int:pid>")
     def update_product(pid):
