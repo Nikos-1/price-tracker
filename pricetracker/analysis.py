@@ -16,6 +16,14 @@ def cyber_monday(year: int) -> date:
     return black_friday(year) + timedelta(days=3)
 
 
+def upcoming_bf_cm(today: date | None = None) -> tuple[date, date]:
+    """Η Black Friday και η Cyber Monday που έρχονται (ή που τρέχουν τώρα).
+    Μόλις περάσει η Cyber Monday, δείχνει τις ημερομηνίες της επόμενης χρονιάς."""
+    today = today or date.today()
+    y = today.year if today <= cyber_monday(today.year) else today.year + 1
+    return black_friday(y), cyber_monday(y)
+
+
 DEFAULT_BF = ((11, 20), (12, 2))
 
 

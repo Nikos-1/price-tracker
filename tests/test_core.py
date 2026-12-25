@@ -73,6 +73,15 @@ def test_build_query():
         "Corsair RM850x 2021 850W Gold Full Modular"
 
 
+def test_upcoming_bf_cm_moves_to_next_year_after_cyber_monday():
+    assert analysis.upcoming_bf_cm(date(2026, 11, 1)) == (date(2026, 11, 27), date(2026, 11, 30))
+    assert analysis.upcoming_bf_cm(date(2026, 11, 28)) == (date(2026, 11, 27), date(2026, 11, 30))
+    assert analysis.upcoming_bf_cm(date(2026, 11, 30)) == (date(2026, 11, 27), date(2026, 11, 30))
+    assert analysis.upcoming_bf_cm(date(2026, 12, 1)) == (date(2027, 11, 26), date(2027, 11, 29))
+    assert analysis.upcoming_bf_cm(date(2026, 12, 25)) == (date(2027, 11, 26), date(2027, 11, 29))
+    assert analysis.upcoming_bf_cm(date(2027, 1, 5)) == (date(2027, 11, 26), date(2027, 11, 29))
+
+
 def test_black_friday_dates():
     assert analysis.black_friday(2026) == date(2026, 11, 27)
     assert analysis.cyber_monday(2026) == date(2026, 11, 30)
