@@ -69,7 +69,12 @@ def _run(tmp_path, relaunch, installer_code=0, switches=("--data", r"C:\φάκε
                   "installer": sys.executable, "args": args, **extra})
         time.sleep(1.5)
         assert not installed.exists(), "ο εγκαταστάτης ξεκίνησε πριν κλείσει η εφαρμογή"
-        assert uw.opened_during_install(work / "updates") is True  # το σημάδι του πραγματικού παραθύρου
+        # Το σημάδι του πραγματικού παραθύρου: το γράφει μόλις διαβάσει το μήνυμα, που σε αργό μηχάνημα παίρνει
+        # πάνω από 1,5 δευτ. (έτσι απέτυχε μία φορά στο GitHub).
+        deadline = time.time() + 20
+        while not uw.opened_during_install(work / "updates") and time.time() < deadline:
+            time.sleep(0.2)
+        assert uw.opened_during_install(work / "updates") is True, _log(work)
         (work / "updates" / "reopen").unlink(missing_ok=True)
     finally:
         app.kill()
